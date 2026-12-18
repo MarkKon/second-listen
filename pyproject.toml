@@ -1,0 +1,29 @@
+[project]
+name = "second-listen"
+version = "0.1.0"
+description = "Personal speech-to-text: live dictation with correction, ground-truth collection, and fine-tuning on one voice"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.16.0",
+    "torchaudio==2.11.1",
+    "transformers[torch,audio]==5.27.1",
+    "accelerate==1.16.0",
+    "numpy==2.5.5",
+    "soundfile==0.14.0",
+    "jiwer==4.0.0",
+    "psutil==7.2.2",
+]
+
+[project.optional-dependencies]
+# model comparisons, fine-tuning check, Moonshine entropy pilot
+experiments = [
+    "peft==0.22.0",
+    "parakeet-mlx==0.8.2",
+    "moonshine-voice==0.1.6",
+    "pandas==3.1.2",
+    "pyarrow==26.0.1",
+    "rapidfuzz==4.0.1",
+]
+
+[tool.uv]
+package = false

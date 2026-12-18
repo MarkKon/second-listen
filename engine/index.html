@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live dictation</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f6f2; --fg:#1d1d1b; --mute:#8a877f; --line:#dedbd2; --accent:#b4411f; --hl:#f3e3b5; --ok:#2f6f4f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17171a; --fg:#ecebe6; --mute:#8f8d86; --line:#33333a; --accent:#ef7d57; --hl:#4a3f1c; --ok:#6fc193; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system, system-ui, sans-serif; min-height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:14px; padding:16px 28px; border-bottom:1px solid var(--line); color:var(--mute); font-size:14px; }
+  #dot { width:10px; height:10px; border-radius:50%; background:var(--line); }
+  #dot.on { background:var(--accent); animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.35; } }
+  main { flex:1; max-width:900px; width:100%; margin:0 auto; padding:40px 28px; }
+  #text { font:24px/1.7 Georgia, "Iowan Old Style", serif; min-height:200px; }
+  #text .empty { color:var(--mute); font:16px/1.6 -apple-system, system-ui, sans-serif; }
+  .seg { border-radius:4px; }
+  .seg.live { color:var(--mute); }
+  .seg.edited { box-shadow: inset 0 -2px 0 var(--ok); }
+  .w { cursor:text; border-radius:3px; padding:0 1px; }
+  .seg.final .w:hover { background:var(--hl); }
+  .w.unsure { background:color-mix(in srgb, var(--hl) calc(var(--u) * 100%), transparent); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) calc(var(--u) * 100%), transparent); }
+  .w.disagree { text-decoration: underline dotted var(--accent); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+  #thr { width:110px; vertical-align:middle; }
+  .edit { display:inline-flex; gap:6px; align-items:center; vertical-align:baseline; }
+  .edit input { font:inherit; color:inherit; background:transparent; border:1px solid var(--accent); border-radius:6px; padding:0 8px; min-width:12ch; }
+  .edit button { font-size:13px; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:34px; }
+  button { font:inherit; font-size:15px; padding:9px 15px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer; }
+  button:disabled { opacity:.35; cursor:default; }
+  button.primary { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  #rec.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #msg { color:var(--mute); font-size:14px; margin-top:16px; min-height:21px; }
+  kbd { font:12px ui-monospace, monospace; border:1px solid var(--line); border-radius:4px; padding:1px 5px; color:var(--mute); }
+  footer { padding:14px 28px; border-top:1px solid var(--line); color:var(--mute); font-size:13px; display:flex; gap:18px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<header><span id="dot"></span><span id="clock">ready</span><span style="flex:1"></span><label>highlight above <input id="thr" type="range" min="0.25" max="4" step="0.25" value="1"> <span id="thrv">1.0</span> bits</label><span id="lat"></span></header>
+<main>
+  <div id="text"><span class="empty">Press ⌥Space and start talking. Grey text is still changing; black text is settled. Click any settled word to fix it, then keep talking.</span></div>
+  <div class="row">
+    <button id="rec">● Start</button>
+    <span style="flex:1"></span>
+    <button id="copy" disabled>Copy text</button>
+    <button id="save" disabled>Save</button>
+    <button id="verify" class="primary" disabled>All correct — save as ground truth</button>
+  </div>
+  <div id="msg"></div>
+</main>
+<footer>
+  <span><kbd>⌥Space</kbd> start / stop</span><span><kbd>⌥E</kbd> fix the last settled phrase</span>
+  <span>click a word to fix its phrase</span><span><span class="w unsure" style="--u:.8">highlighted</span> = Nano unsure (hover for bits)</span><span><span class="w disagree">dotted</span> = the 2B model heard it differently</span><span><kbd>Enter</kbd> accept fix</span><span><kbd>Esc</kbd> cancel</span>
+  <span><kbd>⌥R</kbd> replay phrase while fixing</span><span><kbd>⌘Enter</kbd> all correct, save</span>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+let THR = 1.0, MAXHL = 3;   // highlight words whose max token entropy ≥ THR bits, at most MAXHL per phrase
+let sid = null, st = null, recording = false, stream = null, ctx = null, node = null, buf = [], editing = null, sendTimer = null, pollTimer = null, t0 = 0, audioEl = null;
+
+async function api(path, body, raw) {   // no body: GET; otherwise POST (JSON unless raw)
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST', body: raw ? body : JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j;
+}
+async function micStream() {
+  // test hook: window.__testStream may supply a MediaStream
+  return window.__testStream ? window.__testStream() :
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1 } });
+}
+async function start() {
+  if (recording) return;
+  try { const h = await api('/api/health'); if (!h.ready) return msg(h.error ? 'Engine failed: ' + h.error : 'The model is still loading, try again in a few seconds.'); }
+  catch (e) { return msg('Engine not reachable: ' + e.message); }
+  try { stream ??= await micStream(); } catch (e) { return msg('Microphone not available: ' + e.message); }
+  if (!ctx) {                         // graph built once (see recorder bug of 2026-12-18)
+    ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = e => { if (recording) buf.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+    src.connect(node); node.connect(ctx.destination);
+  }
+  await ctx.resume();
+  st = await api('/api/start', {}); sid = st.id; buf = []; editing = null;
+  recording = true; t0 = performance.now();
+  $('rec').classList.add('on'); $('rec').textContent = '■ Stop'; $('dot').classList.add('on');
+  ['copy', 'save', 'verify'].forEach(b => $(b).disabled = true);
+  render(); msg('');
+  sendTimer = setInterval(flush, 250);
+  pollTimer = setInterval(poll, 150);
+}
+async function stop() {
+  if (!recording) return;
+  recording = false; clearInterval(sendTimer); await flush();
+  $('rec').classList.remove('on'); $('rec').textContent = '● Start'; $('dot').classList.remove('on');
+  st = await api('/api/stop/' + sid, {});
+  msg('Finishing the last phrase…');
+}
+function resample(x, from) {
+  const r = from / 16000, n = Math.floor(x.length / r), y = new Int16Array(n);
+  for (let i = 0; i < n; i++) { const a = Math.floor(i * r), b = Math.min(x.length, Math.floor((i + 1) * r)); let s = 0; for (let j = a; j < b; j++) s += x[j]; y[i] = Math.max(-1, Math.min(1, s / Math.max(1, b - a))) * 32767; }
+  return y;
+}
+async function flush() {
+  if (!buf.length) return;
+  const n = buf.reduce((a, c) => a + c.length, 0), all = new Float32Array(n); let o = 0; for (const c of buf) { all.set(c, o); o += c.length; } buf = [];
+  const pcm = resample(all, ctx.sampleRate);
+  try { st = await api('/api/audio/' + sid, pcm.buffer, true); } catch (e) { msg('Send failed: ' + e.message); }
+}
+async function poll() {
+  if (!sid) return;
+  st = await api('/api/state/' + sid);
+  if (recording) $('clock').textContent = 'recording ' + fmt(st.seconds);
+  $('lat').textContent = st.decode_ms ? `Nano: ${Math.round(st.decode_ms)} ms per pass` : '';
+  if (!recording && st.done && !st.checks_pending) {   // keep polling until the 2B second opinions are in
+    clearInterval(pollTimer); $('clock').textContent = 'stopped · ' + fmt(st.seconds);
+    const has = st.segments.length > 0; ['copy', 'save', 'verify'].forEach(b => $(b).disabled = !has);
+    msg(has ? 'Check the text, fix anything wrong, then save. “All correct” makes it ground truth.' : 'Nothing heard.');
+  }
+  render();
+}
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function msg(t) { $('msg').textContent = t; }
+
+function render() {
+  if (editing !== null) return;                 // don't clobber the input while fixing
+  const el = $('text');
+  if (!st || !st.segments.length) { if (st) el.innerHTML = '<span class="empty">Listening…</span>'; return; }
+  el.innerHTML = '';
+  for (const s of st.segments) {
+    const span = document.createElement('span');
+    span.className = 'seg ' + (s.final ? 'final' : 'live') + (s.edited ? ' edited' : '');
+    const unc = s.unc && s.text.split(/\s+/).filter(Boolean).length === s.unc.length ? s.unc : null;
+    const chk = s.check && !s.edited ? new Set(s.check.disagree) : new Set();
+    const top = unc ? [...unc].map((h, i) => [h, i]).filter(([h]) => h >= THR).sort((a, b) => b[0] - a[0]).slice(0, MAXHL).map(x => x[1]) : [];
+    s.text.split(/\s+/).filter(Boolean).forEach((w, i) => {
+      const ws = document.createElement('span'); ws.className = 'w'; ws.textContent = w;
+      if (unc) ws.title = `${unc[i].toFixed(2)} bits`;
+      if (chk.has(i)) { ws.classList.add('disagree'); ws.title = (ws.title ? ws.title + ' · ' : '') + '2B: ' + s.check.text; }
+      if (top.includes(i)) { ws.classList.add('unsure'); ws.style.setProperty('--u', Math.min(1, 0.35 + unc[i] / 4).toFixed(2)); }
+      if (s.final) ws.onclick = () => openEdit(s.id, i);
+      span.append(ws, ' ');
+    });
+    el.append(span);
+  }
+}
+function openEdit(segId, wordIdx) {
+  const s = st.segments.find(x => x.id === segId); if (!s || !s.final) return;
+  editing = segId;
+  const target = [...$('text').querySelectorAll('.seg')][st.segments.indexOf(s)];
+  const box = document.createElement('span'); box.className = 'edit';
+  const inp = document.createElement('input'); inp.value = s.text; inp.size = Math.max(12, s.text.length + 2);
+  const play = document.createElement('button'); play.textContent = '▶'; play.title = 'Replay this phrase (⌥R)'; play.onclick = () => replay(segId);
+  box.append(inp, play); target.replaceWith(box);
+  inp.focus();
+  if (wordIdx !== undefined) {                  // select the clicked word
+    const words = s.text.split(/\s+/); let a = 0; for (let i = 0; i < wordIdx; i++) a += words[i].length + 1;
+    inp.setSelectionRange(a, a + words[wordIdx].length);
+  }
+  inp.onkeydown = async e => {
+    if (e.key === 'Enter' && !e.metaKey) { e.preventDefault(); const v = inp.value; editing = null; if (v.trim() !== s.text) st = await api(`/api/edit/${sid}`, { segment: segId, text: v }); render(); }
+    if (e.key === 'Escape') { editing = null; render(); }
+    if (e.key.toLowerCase() === 'r' && e.altKey) { e.preventDefault(); replay(segId); }
+    e.stopPropagation();
+  };
+}
+function replay(segId) { audioEl?.pause(); audioEl = new Audio(`/api/segment/${sid}/${segId}?t=${Date.now()}`); audioEl.play(); }
+function fullText() { return st.segments.map(s => s.text).join(' '); }
+async function save(verified) {
+  if (editing !== null) return msg('Finish the fix first (Enter or Esc).');
+  const r = await api('/api/save/' + sid, { verified });
+  msg((verified ? 'Saved as ground truth: ' : 'Saved (corrected phrases only count as checked): ') + r.saved.split('/').slice(-2).join('/'));
+}
+
+$('thr').oninput = e => { THR = +e.target.value; $('thrv').textContent = THR.toFixed(2); render(); };
+$('rec').onclick = () => recording ? stop() : start();
+$('copy').onclick = async () => { await navigator.clipboard.writeText(fullText()); msg('Copied.'); };
+$('save').onclick = () => save(false);
+$('verify').onclick = () => save(true);
+document.addEventListener('keydown', e => {
+  if (e.altKey && e.code === 'Space') { e.preventDefault(); recording ? stop() : start(); }
+  else if (e.altKey && e.code === 'KeyE') { e.preventDefault(); const f = st?.segments.filter(s => s.final); if (f?.length) openEdit(f[f.length - 1].id); }
+  else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !$('verify').disabled) { e.preventDefault(); save(true); }
+});
+</script>
+</body>
+</html>

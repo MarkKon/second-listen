@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Swift build output
+app/.build/
+app/build/
+
+# logs
+*.log
+
+# Private data lives in ~/data/second-listen (SECOND_LISTEN_DATA), never here.
+# Belt and braces in case something writes audio or transcripts into the repo:
+*.wav
+*.jsonl
+!recorder/prompts.jsonl
+*.parquet
+*.bin
+data/

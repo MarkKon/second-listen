@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read aloud</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f6f2; --fg:#1d1d1b; --mute:#77756e; --line:#dedbd2; --accent:#b4411f; --ok:#2f6f4f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17171a; --fg:#ecebe6; --mute:#9a988f; --line:#33333a; --accent:#ef7d57; --ok:#6fc193; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system, "SF Pro Text", system-ui, sans-serif; min-height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; justify-content:space-between; padding:18px 28px; color:var(--mute); font-size:14px; border-bottom:1px solid var(--line); }
+  main { flex:1; display:flex; flex-direction:column; justify-content:center; max-width:860px; width:100%; margin:0 auto; padding:40px 28px; }
+  .cat { color:var(--mute); font-size:13px; letter-spacing:.08em; text-transform:uppercase; margin-bottom:14px; }
+  #prompt { font:400 34px/1.4 "New York", "Iowan Old Style", Georgia, serif; margin:0 0 36px; }
+  textarea { width:100%; font:20px/1.45 Georgia, serif; padding:12px 14px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--fg); resize:vertical; }
+  .row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  button { font:inherit; font-size:15px; padding:10px 16px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer; }
+  button:disabled { opacity:.35; cursor:default; }
+  button.primary { background:var(--fg); color:var(--bg); border-color:var(--fg); }
+  #rec.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #status { color:var(--mute); font-size:14px; min-height:21px; margin-top:16px; }
+  #status.err { color:var(--accent); }
+  canvas { width:100%; height:56px; display:block; margin:22px 0; }
+  kbd { font:12px ui-monospace, monospace; border:1px solid var(--line); border-radius:4px; padding:1px 5px; color:var(--mute); }
+  footer { padding:14px 28px; color:var(--mute); font-size:13px; border-top:1px solid var(--line); display:flex; gap:20px; flex-wrap:wrap; }
+  #editwrap { display:none; margin-bottom:22px; } #editwrap.show { display:block; }
+  #editwrap p { margin:0 0 8px; color:var(--mute); font-size:14px; }
+</style>
+</head>
+<body>
+<header><span id="count">–</span><span id="mins">–</span></header>
+<main>
+  <div class="cat" id="cat"></div>
+  <p id="prompt">Loading…</p>
+  <div id="editwrap"><p>Edit to exactly what you said, including um, uh or repeated words.</p><textarea id="text" rows="3"></textarea></div>
+  <canvas id="wave" width="1600" height="112"></canvas>
+  <div class="row">
+    <button id="rec">● Record</button>
+    <button id="play" disabled>▶ Play</button>
+    <button id="edit" disabled>Edit text</button>
+    <span style="flex:1"></span>
+    <button id="skip">Skip</button>
+    <button id="save" class="primary" disabled>Save &amp; next</button>
+  </div>
+  <div id="status"></div>
+</main>
+<footer>
+  <span><kbd>Space</kbd> record / stop</span><span><kbd>P</kbd> play</span><span><kbd>E</kbd> edit text</span>
+  <span><kbd>Enter</kbd> save &amp; next</span><span><kbd>S</kbd> skip</span><span><kbd>Esc</kbd> leave text box</span>
+  <span>Read naturally. If you stumble, either re-record or edit the text to match.</span>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+let S = null, queue = [], cur = null, stream = null, ctx = null, node = null, chunks = [], recording = false, take = null, audioEl = null;
+
+async function load() {
+  S = await (await fetch('/api/state')).json();
+  const done = new Set(S.done);
+  queue = S.prompts.filter(p => !done.has(p.id));
+  $('count').textContent = `${S.done.length} of ${S.prompts.length} prompts recorded`;
+  $('mins').textContent = `${(S.seconds / 60).toFixed(1)} min of audio`;
+}
+function show() {
+  take = null; draw(null);
+  cur = queue[0];
+  if (!cur) { $('prompt').textContent = 'All prompts recorded. Thank you!'; $('cat').textContent = ''; return; }
+  $('cat').textContent = cur.category.replace('_', ' ');
+  $('prompt').textContent = cur.text;
+  $('text').value = cur.text; $('editwrap').classList.remove('show');
+  ['play', 'edit', 'save'].forEach(b => $(b).disabled = true);
+  status('');
+}
+function status(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+
+async function startRec() {
+  try {
+    stream ??= await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+  } catch (e) { return status('Microphone not available: ' + e.message, true); }
+  // Build the audio graph ONCE. (Bug fixed 2026-12-18: creating a new tap per take left the old taps
+  // running, so take n contained n overlapping copies of the audio.)
+  if (!ctx) {
+    ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = e => { if (recording) { chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); drawLive(); } };
+    src.connect(node); node.connect(ctx.destination);
+  }
+  await ctx.resume();
+  chunks = [];
+  recording = true; $('rec').classList.add('on'); $('rec').textContent = '■ Stop';
+  status('Recording…');
+}
+function stopRec() {
+  recording = false; $('rec').classList.remove('on'); $('rec').textContent = '● Re-record';
+  const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n);
+  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  take = resample(all, ctx.sampleRate, 16000);
+  draw(take);
+  const peak = take.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+  ['play', 'edit', 'save'].forEach(b => $(b).disabled = false);
+  status(`${(take.length / 16000).toFixed(1)} s recorded` + (peak < 0.02 ? ' — very quiet, check the microphone' : peak > 0.99 ? ' — clipping, move back a little' : '') + '. Enter to save.');
+}
+function resample(x, from, to) {
+  if (from === to) return x;
+  const r = from / to, n = Math.floor(x.length / r), y = new Float32Array(n);
+  for (let i = 0; i < n; i++) {           // box-filter average over each output interval (anti-alias), then sample
+    const a = Math.floor(i * r), b = Math.min(x.length, Math.floor((i + 1) * r));
+    let s = 0; for (let j = a; j < b; j++) s += x[j]; y[i] = s / Math.max(1, b - a);
+  }
+  return y;
+}
+function wav(x) {
+  const b = new ArrayBuffer(44 + x.length * 2), v = new DataView(b), w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + x.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, x.length * 2, true);
+  for (let i = 0; i < x.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 32767, true);
+  return new Uint8Array(b);
+}
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); }
+function play() {
+  if (!take) return;
+  audioEl?.pause();
+  audioEl = new Audio(URL.createObjectURL(new Blob([wav(take)], { type: 'audio/wav' }))); audioEl.play();
+}
+async function save() {
+  if (!take || !cur) return;
+  status('Saving…');
+  const r = await fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt_id: cur.id, text: $('text').value, wav: b64(wav(take)) }) });
+  const j = await r.json();
+  if (!r.ok) return status('Not saved: ' + j.error, true);
+  $('rec').textContent = '● Record';
+  await load(); show(); status('Saved.');
+}
+function skip() { if (recording) stopRec(); queue.push(queue.shift()); $('rec').textContent = '● Record'; show(); }
+function edit() { $('editwrap').classList.add('show'); $('text').focus(); }
+
+function draw(x) {
+  const c = $('wave'), g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height);
+  if (!x) return;
+  g.fillStyle = getComputedStyle(document.body).getPropertyValue('--mute');
+  const step = Math.max(1, Math.floor(x.length / c.width));
+  for (let i = 0; i < c.width; i++) {
+    let m = 0; for (let j = i * step; j < Math.min(x.length, (i + 1) * step); j++) m = Math.max(m, Math.abs(x[j]));
+    const h = Math.max(1, m * c.height); g.fillRect(i, (c.height - h) / 2, 1, h);
+  }
+}
+function drawLive() { const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; } draw(all); }
+
+$('rec').onclick = () => recording ? stopRec() : startRec();
+$('play').onclick = play; $('save').onclick = save; $('skip').onclick = skip; $('edit').onclick = edit;
+document.addEventListener('keydown', e => {
+  if (document.activeElement === $('text')) {
+    if (e.key === 'Escape') $('text').blur();
+    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); recording ? stopRec() : startRec(); }
+  else if (k === 'p') play();
+  else if (k === 'e' && take) { e.preventDefault(); edit(); }
+  else if (k === 'enter' && !recording) { e.preventDefault(); save(); }
+  else if (k === 's') skip();
+});
+load().then(show);
+</script>
+</body>
+</html>

@@ -1,0 +1,209 @@
+{"id": "p001", "category": "sde", "text": "The Euler–Maruyama scheme has strong order one half, but its weak order is one."}
+{"id": "p002", "category": "sde", "text": "With commutative noise, the Milstein scheme reaches strong order one without simulating Lévy areas."}
+{"id": "p003", "category": "sde", "text": "Remember that the Itô integral is a martingale, while the Stratonovich integral obeys the ordinary chain rule."}
+{"id": "p004", "category": "sde", "text": "Converting from Stratonovich to Itô form adds a drift correction of one half sigma times sigma prime."}
+{"id": "p005", "category": "sde", "text": "Strong convergence measures the pathwise error, whereas weak convergence only cares about expectations of test functions."}
+{"id": "p006", "category": "sde", "text": "By Girsanov's theorem, changing the drift corresponds to an equivalent change of measure."}
+{"id": "p007", "category": "sde", "text": "The Radon–Nikodym derivative between the two path measures is an exponential martingale."}
+{"id": "p008", "category": "sde", "text": "Brownian motion has independent Gaussian increments with variance equal to the time step."}
+{"id": "p009", "category": "sde", "text": "Let's check Novikov's condition before we apply Girsanov to this unbounded drift."}
+{"id": "p010", "category": "sde", "text": "Itô's lemma gives an extra second-order term because the quadratic variation of Brownian motion is t."}
+{"id": "p011", "category": "sde", "text": "For the Ornstein–Uhlenbeck process, the transition density is Gaussian and known in closed form."}
+{"id": "p012", "category": "sde", "text": "I want a plot of the strong error against step size on a log–log scale for both schemes."}
+{"id": "p013", "category": "sde", "text": "The Fokker–Planck equation describes how the density of the diffusion evolves forward in time."}
+{"id": "p014", "category": "sde", "text": "The backward Kolmogorov equation is the adjoint of the Fokker–Planck operator."}
+{"id": "p015", "category": "sde", "text": "Can you double-check whether this SDE has a unique strong solution under the Lipschitz assumption?"}
+{"id": "p016", "category": "sde", "text": "Multilevel Monte Carlo combines coarse and fine Euler–Maruyama paths to reduce the variance cheaply."}
+{"id": "p017", "category": "sde", "text": "The Feynman–Kac formula connects this parabolic PDE to an expectation over diffusion paths."}
+{"id": "p018", "category": "sde", "text": "In the Stratonovich interpretation the noise term is evaluated at the midpoint of the interval."}
+{"id": "p019", "category": "sde", "text": "Geometric Brownian motion is the classic example where the exact solution is available."}
+{"id": "p020", "category": "sde", "text": "The stochastic Runge–Kutta method avoids derivatives of the diffusion coefficient."}
+{"id": "p021", "category": "sde", "text": "We need the Itô isometry to compute the variance of the stochastic integral."}
+{"id": "p022", "category": "sde", "text": "The Doob h-transform conditions the diffusion to hit a target point at the final time."}
+{"id": "p023", "category": "sde", "text": "Check whether the drift is one-sided Lipschitz, otherwise the explicit scheme can blow up."}
+{"id": "p024", "category": "sde", "text": "The tamed Euler scheme keeps the moments bounded for superlinearly growing drift."}
+{"id": "p025", "category": "sde", "text": "Under the new measure, the process W tilde is a standard Brownian motion."}
+{"id": "p026", "category": "sde", "text": "The Brownian bridge is pinned at both ends, so its variance vanishes at time zero and at time one."}
+{"id": "p027", "category": "sde", "text": "Kloeden and Platen is still the standard reference for numerical methods for SDEs."}
+{"id": "p028", "category": "sde", "text": "A filtration models the information available up to time t, and stopping times respect it."}
+{"id": "p029", "category": "sde", "text": "The local time of Brownian motion appears in Tanaka's formula for the absolute value."}
+{"id": "p030", "category": "sde", "text": "Is the Milstein correction term zero when the diffusion coefficient is constant?"}
+{"id": "p031", "category": "generative", "text": "Flow matching regresses a velocity field onto the conditional vector field of a simple probability path."}
+{"id": "p032", "category": "generative", "text": "Adjoint matching turns reward fine-tuning into a regression problem on the lean adjoint state."}
+{"id": "p033", "category": "generative", "text": "The score function is the gradient of the log density, and denoising score matching estimates it."}
+{"id": "p034", "category": "generative", "text": "Langevin dynamics uses the score to draw samples, with a step size that has to be tuned carefully."}
+{"id": "p035", "category": "generative", "text": "In a diffusion model, the forward process gradually adds Gaussian noise until the data is destroyed."}
+{"id": "p036", "category": "generative", "text": "The probability flow ODE has the same marginals as the reverse-time SDE."}
+{"id": "p037", "category": "generative", "text": "Rectified flow straightens the trajectories so that sampling needs fewer steps."}
+{"id": "p038", "category": "generative", "text": "Classifier-free guidance mixes conditional and unconditional predictions with a guidance scale."}
+{"id": "p039", "category": "generative", "text": "The memoryless noise schedule is what makes adjoint matching consistent with the tilted distribution."}
+{"id": "p040", "category": "generative", "text": "Stochastic interpolants unify flow matching and diffusion under one framework."}
+{"id": "p041", "category": "generative", "text": "We could try a Schrödinger bridge between the two empirical distributions instead."}
+{"id": "p042", "category": "generative", "text": "The DDIM sampler is deterministic, whereas DDPM injects fresh noise at every step."}
+{"id": "p043", "category": "generative", "text": "Reward fine-tuning tends to collapse diversity unless we regularise toward the base model."}
+{"id": "p044", "category": "generative", "text": "For the variance-preserving schedule, alpha squared plus sigma squared equals one."}
+{"id": "p045", "category": "generative", "text": "Let's compare the FID after ten, twenty and fifty sampling steps."}
+{"id": "p046", "category": "generative", "text": "The optimal transport coupling makes the conditional paths cross less often."}
+{"id": "p047", "category": "generative", "text": "Annealed Langevin sampling starts from a large noise level and slowly decreases it."}
+{"id": "p048", "category": "generative", "text": "Tweedie's formula gives the posterior mean of the clean sample from the score."}
+{"id": "p049", "category": "generative", "text": "Consistency models try to map any point on the trajectory directly to the data."}
+{"id": "p050", "category": "generative", "text": "I think the velocity parameterisation is more stable than predicting epsilon at low noise levels."}
+{"id": "p051", "category": "generative", "text": "The Doob h-transform view of guidance is exactly what adjoint matching formalises."}
+{"id": "p052", "category": "generative", "text": "The reverse SDE needs the score at every intermediate time, not just at the end."}
+{"id": "p053", "category": "generative", "text": "Can you write a small toy experiment with a two-dimensional mixture of Gaussians?"}
+{"id": "p054", "category": "generative", "text": "Energy-based models and score-based models differ only in what they parameterise."}
+{"id": "p055", "category": "nmr_chem", "text": "The proton NMR spectrum shows a doublet at seven point two parts per million."}
+{"id": "p056", "category": "nmr_chem", "text": "Fourier transforming the free induction decay gives the frequency-domain spectrum."}
+{"id": "p057", "category": "nmr_chem", "text": "The T1 relaxation time is much longer than T2 in this sample."}
+{"id": "p058", "category": "nmr_chem", "text": "We referenced the chemical shifts to tetramethylsilane at zero ppm."}
+{"id": "p059", "category": "nmr_chem", "text": "The carbon-13 spectrum was recorded with proton decoupling to simplify the peaks."}
+{"id": "p060", "category": "nmr_chem", "text": "A COSY experiment shows which protons are scalar-coupled to each other."}
+{"id": "p061", "category": "nmr_chem", "text": "The HSQC correlates each proton with the carbon it is directly bonded to."}
+{"id": "p062", "category": "nmr_chem", "text": "The coupling constant of about seven hertz suggests vicinal protons on an sp3 carbon."}
+{"id": "p063", "category": "nmr_chem", "text": "We dissolved the compound in deuterated chloroform before shimming the magnet."}
+{"id": "p064", "category": "nmr_chem", "text": "The NOESY cross peaks indicate that these two methyl groups are close in space."}
+{"id": "p065", "category": "nmr_chem", "text": "Benzene has six equivalent aromatic protons, so it gives a single sharp singlet."}
+{"id": "p066", "category": "nmr_chem", "text": "The sample was titrated with sodium hydroxide until the pH reached seven point four."}
+{"id": "p067", "category": "nmr_chem", "text": "Phase correction and baseline correction should happen before we integrate the peaks."}
+{"id": "p068", "category": "nmr_chem", "text": "The Larmor frequency scales linearly with the strength of the static magnetic field."}
+{"id": "p069", "category": "nmr_chem", "text": "At six hundred megahertz the multiplets are much better resolved."}
+{"id": "p070", "category": "nmr_chem", "text": "The ester carbonyl stretch appears around seventeen forty wavenumbers in the IR spectrum."}
+{"id": "p071", "category": "nmr_chem", "text": "Diffusion-ordered spectroscopy separates components by their diffusion coefficients."}
+{"id": "p072", "category": "nmr_chem", "text": "The spin echo refocuses the dephasing caused by field inhomogeneity."}
+{"id": "p073", "category": "nmr_chem", "text": "A pulse of ninety degrees tips the magnetisation into the transverse plane."}
+{"id": "p074", "category": "nmr_chem", "text": "The reaction was quenched with ammonium chloride and extracted with ethyl acetate."}
+{"id": "p075", "category": "ml", "text": "Let's fine-tune with LoRA at rank sixteen and keep the base weights frozen."}
+{"id": "p076", "category": "ml", "text": "The logits are divided by the temperature before the softmax."}
+{"id": "p077", "category": "ml", "text": "Token-level entropy could flag the words the model is unsure about."}
+{"id": "p078", "category": "ml", "text": "The AUROC for detecting errors from entropy was about zero point eight."}
+{"id": "p079", "category": "ml", "text": "A conformer combines convolution and self-attention in each encoder block."}
+{"id": "p080", "category": "ml", "text": "CTC loss marginalises over all alignments between the audio frames and the transcript."}
+{"id": "p081", "category": "ml", "text": "The transformer decoder attends to the encoder output through cross-attention."}
+{"id": "p082", "category": "ml", "text": "Word error rate counts substitutions, deletions and insertions divided by the reference length."}
+{"id": "p083", "category": "ml", "text": "We should hold out an evaluation set before we start fine-tuning anything."}
+{"id": "p084", "category": "ml", "text": "The token-and-duration transducer predicts both the next token and how many frames to skip."}
+{"id": "p085", "category": "ml", "text": "Overfitting shows up as the validation loss rising while the training loss keeps falling."}
+{"id": "p086", "category": "ml", "text": "Can we calibrate the confidence scores with temperature scaling on the held-out set?"}
+{"id": "p087", "category": "ml", "text": "The learning rate warmup is five hundred steps followed by cosine decay."}
+{"id": "p088", "category": "ml", "text": "Gradient checkpointing trades compute for memory during backpropagation."}
+{"id": "p089", "category": "ml", "text": "The tokenizer splits rare words into several subword pieces."}
+{"id": "p090", "category": "ml", "text": "Beam search with a width of four barely changed the word error rate."}
+{"id": "p091", "category": "ml", "text": "Mixed precision training in bfloat16 works fine on the M4 Pro."}
+{"id": "p092", "category": "ml", "text": "Let's compute the precision-recall curve as well, since the classes are imbalanced."}
+{"id": "p093", "category": "ml", "text": "The attention heads in the last layer mostly look at the previous token."}
+{"id": "p094", "category": "ml", "text": "I'd like a confusion matrix of which words get substituted most often."}
+{"id": "p095", "category": "ml", "text": "Adapters and LoRA both add a small number of trainable parameters."}
+{"id": "p096", "category": "ml", "text": "The KL divergence between the fine-tuned and base model should stay small."}
+{"id": "p097", "category": "ml", "text": "SpecAugment masks random blocks of time and frequency during training."}
+{"id": "p098", "category": "ml", "text": "Batch size thirty-two with gradient accumulation of four gives an effective batch of one hundred twenty-eight."}
+{"id": "p099", "category": "ml", "text": "The encoder runs at an eighty millisecond frame rate after subsampling."}
+{"id": "p100", "category": "tools", "text": "Can you ask Codex to review the diff before we merge it?"}
+{"id": "p101", "category": "tools", "text": "Claude wrote the first draft of the server, and I checked it afterwards."}
+{"id": "p102", "category": "tools", "text": "Please record that answer in Kioku as evidence for the Girsanov node."}
+{"id": "p103", "category": "tools", "text": "Open the thread in T3 Code and attach the screenshot from earlier."}
+{"id": "p104", "category": "tools", "text": "TypeWhisper keeps every dictation in its history, together with the audio file."}
+{"id": "p105", "category": "tools", "text": "Moonshine is tiny and fast, but Parakeet is noticeably more accurate on my voice."}
+{"id": "p106", "category": "tools", "text": "Let's compare Cohere Transcribe against Parakeet on the same forty clips."}
+{"id": "p107", "category": "tools", "text": "The dellmini home server runs the parking lot and a few other services."}
+{"id": "p108", "category": "tools", "text": "Park this idea on the parking lot so I can come back to it next week."}
+{"id": "p109", "category": "tools", "text": "Search labvault for the note about strong convergence of the Milstein scheme."}
+{"id": "p110", "category": "tools", "text": "Submit the job to Datalab with SLURM and request one GPU for six hours."}
+{"id": "p111", "category": "tools", "text": "Check the SLURM queue on Datalab and tell me why the job is still pending."}
+{"id": "p112", "category": "tools", "text": "Konstantin's notes in labvault are read-only, so don't edit them."}
+{"id": "p113", "category": "tools", "text": "Ask the council for a second opinion, with Claude, Codex and Gemini."}
+{"id": "p114", "category": "tools", "text": "The Kioku frontier shows which prerequisites I still need to verify."}
+{"id": "p115", "category": "tools", "text": "Restart the Docker container on the dellmini if the parking lot is unreachable."}
+{"id": "p116", "category": "tools", "text": "Can you open the Parakeet transcript in the review prototype and highlight the low-confidence words?"}
+{"id": "p117", "category": "tools", "text": "TypeWhisper uses Parakeet under the hood, but the hotkey handling is its own."}
+{"id": "p118", "category": "tools", "text": "I parked an idea about fine-tuning a small speech model on my own voice."}
+{"id": "p119", "category": "tools", "text": "SSH into the dellmini and look at the logs from last night."}
+{"id": "p120", "category": "tools", "text": "Let Codex run the tests while Claude writes the documentation."}
+{"id": "p121", "category": "tools", "text": "The Kioku database lives in my local share folder, next to the backups."}
+{"id": "p122", "category": "tools", "text": "Make the T3 Code thread a scratch project so it doesn't clutter the list."}
+{"id": "p123", "category": "tools", "text": "Is Cohere Transcribe actually faster than Parakeet on the M4 Pro?"}
+{"id": "p124", "category": "tools", "text": "Push the branch and open a pull request, but don't merge it yet."}
+{"id": "p125", "category": "tools", "text": "Copy the results from Datalab back to my laptop with rsync."}
+{"id": "p126", "category": "tools", "text": "Use the headless browser to check the page in both light and dark mode."}
+{"id": "p127", "category": "tools", "text": "Hugging Face should run offline so that nothing leaves the machine."}
+{"id": "p128", "category": "tools", "text": "Moonshine streaming could work for live captions, but not for final transcripts."}
+{"id": "p129", "category": "tools", "text": "The parking lot has a little web UI on the dellmini, behind Tailscale."}
+{"id": "p130", "category": "numbers", "text": "The learning rate was zero point zero zero one and the weight decay was zero point zero one."}
+{"id": "p131", "category": "numbers", "text": "Set the step size to zero point zero one five and run it again."}
+{"id": "p132", "category": "numbers", "text": "We're on version two point three point one, and the fix landed in two point four."}
+{"id": "p133", "category": "numbers", "text": "The meeting moved to the eighteenth of December at half past three."}
+{"id": "p134", "category": "numbers", "text": "The clip is seventeen point two seconds long and was recorded on the third of March."}
+{"id": "p135", "category": "numbers", "text": "Our word error rate dropped from six point four percent to four point nine percent."}
+{"id": "p136", "category": "numbers", "text": "Use a thousand twenty-four samples and a batch size of sixty-four."}
+{"id": "p137", "category": "numbers", "text": "The model has six hundred million parameters and runs at about forty times real time."}
+{"id": "p138", "category": "numbers", "text": "Python three point twelve is required, so three point eleven won't work."}
+{"id": "p139", "category": "numbers", "text": "I paid forty-two euros fifty for the cable, which is too much."}
+{"id": "p140", "category": "numbers", "text": "The strong error at h equals one over sixty-four was about three times ten to the minus four."}
+{"id": "p141", "category": "numbers", "text": "Round it to two decimal places, so zero point eight three instead of zero point eight two seven."}
+{"id": "p142", "category": "numbers", "text": "There are one hundred and three clips in the evaluation set, plus number nine twenty-eight."}
+{"id": "p143", "category": "numbers", "text": "The deadline is the thirty-first of January twenty twenty-seven."}
+{"id": "p144", "category": "numbers", "text": "Run five seeds, from one to five, and report the mean plus or minus the standard deviation."}
+{"id": "p145", "category": "numbers", "text": "The GPU has eighty gigabytes of memory, but we only need about twenty."}
+{"id": "p146", "category": "numbers", "text": "The ratio is roughly one to four, or twenty-five percent."}
+{"id": "p147", "category": "numbers", "text": "Train for three epochs, then evaluate every two hundred and fifty steps."}
+{"id": "p148", "category": "numbers", "text": "The sample rate is sixteen kilohertz, mono, sixteen-bit PCM."}
+{"id": "p149", "category": "numbers", "text": "Version zero point six of the model is the multilingual one."}
+{"id": "p150", "category": "numbers", "text": "The temperature was set to minus twenty degrees Celsius overnight."}
+{"id": "p151", "category": "numbers", "text": "Line one hundred and twelve throws an index error when the list is empty."}
+{"id": "p152", "category": "numbers", "text": "My flight leaves at seven fifteen in the morning on the second of January."}
+{"id": "p153", "category": "numbers", "text": "The p-value was zero point zero three, which isn't convincing with so many comparisons."}
+{"id": "p154", "category": "numbers", "text": "The job took two hours and forty minutes on eight cores."}
+{"id": "p155", "category": "instructions", "text": "Don't modify the file, just tell me what you would change."}
+{"id": "p156", "category": "instructions", "text": "Only change the test, not the implementation, and keep the diff small."}
+{"id": "p157", "category": "instructions", "text": "Do not commit anything until I've had a look at the diff."}
+{"id": "p158", "category": "instructions", "text": "Please don't delete the old results; move them into an archive folder instead."}
+{"id": "p159", "category": "instructions", "text": "Never write to the TypeWhisper folder, open the database read-only."}
+{"id": "p160", "category": "instructions", "text": "Keep the function signature exactly as it is and only fix the bug."}
+{"id": "p161", "category": "instructions", "text": "Don't run the full benchmark yet, start with three clips."}
+{"id": "p162", "category": "instructions", "text": "Undo the last change, it made things worse rather than better."}
+{"id": "p163", "category": "instructions", "text": "Leave the README alone, I'll update it myself later."}
+{"id": "p164", "category": "instructions", "text": "Make it shorter, and don't use bullet points this time."}
+{"id": "p165", "category": "instructions", "text": "Don't install anything new unless it's absolutely necessary."}
+{"id": "p166", "category": "instructions", "text": "Only touch the CSS, the JavaScript is fine as it is."}
+{"id": "p167", "category": "instructions", "text": "Before you change anything, explain why the test is failing."}
+{"id": "p168", "category": "instructions", "text": "I didn't say delete it, I said rename it."}
+{"id": "p169", "category": "instructions", "text": "Stop the server when you're done, and don't leave any processes running."}
+{"id": "p170", "category": "instructions", "text": "Ask me first before you push anything to the remote."}
+{"id": "p171", "category": "instructions", "text": "Don't trust the transcript blindly; listen to the audio before correcting it."}
+{"id": "p172", "category": "instructions", "text": "Rewrite only the second paragraph and keep the rest untouched."}
+{"id": "p173", "category": "instructions", "text": "Not the first option, the second one, the one with the smaller model."}
+{"id": "p174", "category": "instructions", "text": "Don't round the numbers in the table, show all four decimals."}
+{"id": "p175", "category": "paths_flags", "text": "Run python server dot py with dash dash port eight seven six five."}
+{"id": "p176", "category": "paths_flags", "text": "The audio files live in data slash audio, next to manifest dot jsonl."}
+{"id": "p177", "category": "paths_flags", "text": "Open tilde slash Library slash Application Support slash TypeWhisper."}
+{"id": "p178", "category": "paths_flags", "text": "Run pytest with dash k test underscore save and dash x to stop on the first failure."}
+{"id": "p179", "category": "paths_flags", "text": "Use git log dash dash oneline dash n twenty to see the recent commits."}
+{"id": "p180", "category": "paths_flags", "text": "Pass dash dash no dash browser so it doesn't open a new tab."}
+{"id": "p181", "category": "paths_flags", "text": "The config is in dot claude slash settings dot json."}
+{"id": "p182", "category": "paths_flags", "text": "Run uv pip install dash p followed by the path to the virtual environment's Python."}
+{"id": "p183", "category": "paths_flags", "text": "Check the output of ls dash la in the home directory."}
+{"id": "p184", "category": "paths_flags", "text": "Use sbatch with dash dash gres equals gpu colon one and dash dash time equals six hours."}
+{"id": "p185", "category": "paths_flags", "text": "The file is called traces dot jsonl and it has one JSON object per line."}
+{"id": "p186", "category": "paths_flags", "text": "Set the environment variable HF underscore HUB underscore OFFLINE to one."}
+{"id": "p187", "category": "paths_flags", "text": "Run ffmpeg dash i input dot wav dash ar sixteen thousand dash ac one output dot wav."}
+{"id": "p188", "category": "paths_flags", "text": "Grep for transcribe underscore without underscore streaming in all the Python files."}
+{"id": "p189", "category": "paths_flags", "text": "Kill the process listening on port eight seven six five with lsof dash i."}
+{"id": "p190", "category": "conversational", "text": "I think we had something on the parking lot about this, can you check?"}
+{"id": "p191", "category": "conversational", "text": "Okay, that looks good, but let's try it on a few more examples first."}
+{"id": "p192", "category": "conversational", "text": "Honestly, I'm not sure that's the right approach, but let's see what happens."}
+{"id": "p193", "category": "conversational", "text": "Could you maybe make it a bit calmer, the colours are a little too loud?"}
+{"id": "p194", "category": "conversational", "text": "I'll be away for a couple of days, so let's wrap this up today."}
+{"id": "p195", "category": "conversational", "text": "That's interesting, I didn't expect the small model to do so well."}
+{"id": "p196", "category": "conversational", "text": "Let me think about it for a second and get back to you."}
+{"id": "p197", "category": "conversational", "text": "Hmm, wait, that doesn't sound right, can you go through it again?"}
+{"id": "p198", "category": "conversational", "text": "I really like this overview, it makes the whole thing much clearer."}
+{"id": "p199", "category": "conversational", "text": "So the idea is basically to record myself and use that as ground truth."}
+{"id": "p200", "category": "conversational", "text": "Yeah, no, that's fine, just keep going with the plan."}
+{"id": "p201", "category": "conversational", "text": "It's a bit annoying that it keeps mishearing my name."}
+{"id": "p202", "category": "conversational", "text": "Can you give me a quick summary of where we are?"}
+{"id": "p203", "category": "conversational", "text": "I'm going to grab a coffee, so take your time with this one."}
+{"id": "p204", "category": "conversational", "text": "Actually, scratch that, let's do it the other way around."}
+{"id": "p205", "category": "conversational", "text": "This is exactly what I wanted, thank you, it works really nicely."}
+{"id": "p206", "category": "conversational", "text": "I wonder whether it's my accent or just the microphone."}
+{"id": "p207", "category": "conversational", "text": "The weather has been grey all week, which doesn't help my motivation."}
+{"id": "p208", "category": "conversational", "text": "Let's not overthink it, a simple version is good enough for now."}
+{"id": "p209", "category": "conversational", "text": "Remind me tomorrow morning to look at the results again."}

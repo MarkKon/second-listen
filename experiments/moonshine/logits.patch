@@ -1,0 +1,21 @@
+diff --git a/core/transcriber.cpp b/core/transcriber.cpp
+index 35c7c09..897d77f 100644
+--- a/core/transcriber.cpp
++++ b/core/transcriber.cpp
+@@ -1481,6 +1481,16 @@ std::string *Transcriber::transcribe_segment_with_streaming_model(
+         }
+       }
+ 
++      if (const char *path = std::getenv("MS_TRACE")) {
++        const auto &piece = streaming_model->tokenizer->tokens_to_bytes.at(next_token);
++        const int header[] = {step, next_token, config.vocab_size, static_cast<int>(piece.size())};
++        auto *fp = std::fopen(path, "ab");
++        if (!fp) throw std::runtime_error("Cannot open logit trace");
++        std::fwrite(header, sizeof(int), 4, fp);
++        std::fwrite(piece.data(), 1, piece.size(), fp);
++        std::fwrite(logits.data(), sizeof(float), config.vocab_size, fp);
++        std::fclose(fp);
++      }
+       tokens.push_back(next_token);
+       current_token = next_token;
+ 

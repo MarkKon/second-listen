@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src data:">
+<title>Second listen · Dictation prototype</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#1c302d;font:15px/1.5 system-ui}main{max-width:860px;margin:4vh auto;padding:0 20px}header,.row,footer,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,footer{justify-content:space-between}small,label,summary{font-size:13px;color:#516661}h1{font:normal 38px Georgia;margin:12px 0 0;letter-spacing:-1px}p{margin:6px 0 18px}button,select,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #d6dfda;border-radius:9px;padding:8px 13px}button,select,summary{cursor:pointer}button:hover,select:hover{border-color:#137469}button:disabled{opacity:.5;cursor:default}.primary{background:#116052;color:white;border:1px solid transparent}section{background:white;border:1px solid #dbe1db;border-radius:18px;padding:22px;margin:16px 0;box-shadow:0 4px 14px #253d3106}#text{font:21px/1.8 Georgia;margin:18px 0;white-space:pre-wrap}#text button{font:inherit;line-height:1.28;padding:0 2px;background:#fff0cd;border:0;border-bottom:2px solid #bb7915;border-radius:4px}#text button.on{background:#155e54;color:white;border-color:#155e54}#text button.done{background:#d6eee7;border-color:#569c86}#panel{background:#f0f6f3;padding:16px;border-radius:11px}#edit,canvas{flex:1;min-width:0}canvas{height:52px;width:100%;cursor:pointer}#player{flex-wrap:nowrap}#choice{margin:12px 0}#counter{margin-right:auto}textarea{width:100%;min-height:180px;font:18px/1.55 system-ui}#status{color:#116052;font-weight:600}details{margin:14px 0}summary{font-weight:600}#time{font-variant-numeric:tabular-nums}#verify{display:inline-flex;align-items:center;gap:6px}#verify input{accent-color:#116052}footer{margin-top:16px}#other{white-space:pre-wrap}button:focus-visible{outline:3px solid #db9031}[hidden]{display:none!important}@media(max-width:550px){main{margin:10px auto;padding:0 10px}section{padding:14px}#text{font-size:18px}#edit{flex-basis:100%}button{padding:7px 10px}}
+</style>
+<main><header><small>DICTATION &nbsp; / &nbsp; LOCAL PROTOTYPE</small><select id="clip" aria-label="Recording"></select></header>
+<h1>Second listen</h1><p>Can you catch the important mistakes by listening only where the models disagree?</p>
+<section><audio id="audio"></audio>
+<div id="player" class="row"><button id="play" class="primary">▶ Play</button><canvas id="wave" width="900" height="70" aria-label="Seek through recording"></canvas><small id="time"></small></div>
+<div class="row"><small id="stat"></small><small>· Moonshine Small vs Parakeet</small></div>
+<div id="text"></div>
+<div id="panel">
+<nav><b id="counter"></b><button id="prev" aria-label="Previous difference">←</button><button id="next" aria-label="Next difference">→</button><button id="replay">▶ Replay span</button></nav>
+<div class="row" id="choice"></div>
+<form class="row" id="form"><input id="edit" aria-label="Correction" placeholder="Empty removes this span" autocomplete="off"><button class="primary">Apply edit</button></form>
+</div>
+<details id="full"><summary>Edit entire transcript</summary><p><small>Free editing locks span alignment until you return to your span edits.</small></p><textarea id="draft" aria-label="Full transcript"></textarea><button id="restore">Return to span edits</button></details>
+<footer><label id="verify"><input type="checkbox" id="checked">I've checked the whole text against the audio</label><div class="row"><button id="save">Export JSON</button><button class="primary" id="copy">Copy text</button></div></footer>
+<small role="status" id="status"></small></section>
+<details><summary>Why these highlights?</summary><p id="why"></p><b>Original Parakeet transcript</b><p id="other"></p></details>
+<small>Private file containing audio. Edits stay in memory until you export. No training or automatic paste.</small></main>
+<script>
+const data=DATA_HERE;
+const joinText=c=>c.chunks.map(t=>t.edit??t.original).filter(Boolean).join(' ');
+const finalText=c=>c.manual??joinText(c);
+function record(c){return {source:c.filename,clip:c.id,moonshine:c.chunks.map(t=>t.original).filter(Boolean).join(' '),parakeet:c.raw,spans:c.chunks.filter(t=>t.different),freeEdit:c.manual!=null,final:finalText(c),verifiedVerbatim:!!c.verified}}
+</script>
+<script>
+const $=id=>document.getElementById(id), audio=$('audio'),ctx=$('wave').getContext('2d');
+let c,spots,idx,until=Infinity;
+data.forEach((d,i)=>$('clip').add(new Option('Recording '+(i+1)+'  ·  #'+d.id,i)));
+function clock(t){return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')}
+function draw(){
+ const dur=audio.duration||1,s=spots[idx];
+ $('time').textContent=clock(audio.currentTime)+' / '+clock(dur);
+ ctx.clearRect(0,0,900,70);
+ if(s&&c.manual==null){ctx.fillStyle='#ffedc3';ctx.fillRect(900*s.start/dur,0,900*(s.end-s.start)/dur,70)}
+ c.peaks.forEach((v,i)=>{ctx.fillStyle=i/180<audio.currentTime/dur?'#116052':'#91afa8';ctx.fillRect(i*5,34-v*33,3,2+v*66)})
+}
+function play(from,to=Infinity){until=to;audio.currentTime=from;audio.play().catch(()=>$('status').textContent='Press Play to hear audio.')}
+function tick(){if(audio.paused)return;if(audio.currentTime>=until)audio.pause();draw();if(!audio.paused)requestAnimationFrame(tick)}
+audio.onloadedmetadata=audio.onseeked=draw;audio.onplay=()=>{$('play').textContent='Ⅱ Pause';tick()};audio.onpause=()=>{$('play').textContent='▶ Play';draw()};
+$('play').onclick=()=>audio.paused?play(audio.ended?0:audio.currentTime):audio.pause();
+$('wave').onclick=e=>play(audio.duration*e.offsetX/e.target.clientWidth);
+function choose(n,hear=true){idx=(n+spots.length)%spots.length;render();if(hear)play(spots[idx].start,spots[idx].end)}
+function change(){c.verified=false;$('checked').checked=false;$('status').textContent='Changed · unverified'}
+function apply(value){spots[idx].edit=value.trim();change();let n=spots.findIndex(t=>t.edit==null);if(n>=0)idx=n;render()}
+function button(label,fn){let b=document.createElement('button');b.textContent=label;b.onclick=fn;return b}
+function render(){
+ let manual=c.manual!=null,s=spots[idx];$('text').replaceChildren();$('panel').hidden=manual||!s;
+ $('stat').textContent=manual?'Free editing':spots.filter(t=>t.edit!=null).length+' of '+spots.length+' differences reviewed';
+ $('draft').value=finalText(c);$('restore').disabled=!manual;
+ if(manual)$('text').textContent=c.manual;
+ else for(let t of c.chunks){
+ if(t.different){const b=button((t.edit??t.original)||'＋ gap',()=>choose(spots.indexOf(t)));b.className=t===s?'on':t.edit!=null?'done':'';$('text').append(b,' ')}
+ else $('text').append(t.original+' ')}
+ if(s){$('counter').textContent='Difference '+(idx+1)+' / '+spots.length;$('edit').value=s.edit??s.original;
+ $('choice').replaceChildren(button('Moonshine · '+(s.original||'omit'),()=>apply(s.original)),button('Parakeet · '+(s.alternative||'omit'),()=>apply(s.alternative)))}
+ draw()
+}
+function load(){audio.pause();c=data[+$('clip').value];spots=c.chunks.filter(t=>t.different);idx=spots.reduce((k,t,i)=>t.priority>spots[k].priority?i:k,0);
+ audio.src='data:audio/wav;base64,'+c.audio;$('checked').checked=!!c.verified;$('status').textContent='';$('full').open=c.manual!=null;
+ $('why').textContent='Moonshine returned '+c.scores.join(', ')+' across '+c.count+' words. The runtime supplies a default. Highlights show all wording differences after ignoring case and punctuation. The first selection favours longer substitutions. Either model can be wrong, even when both agree. Gaps and replay boundaries are approximate.';$('other').textContent=c.raw;render()}
+$('clip').onchange=load;$('prev').onclick=()=>choose(idx-1);$('next').onclick=()=>choose(idx+1);$('replay').onclick=()=>choose(idx);
+$('form').onsubmit=e=>{e.preventDefault();apply($('edit').value)};
+$('draft').oninput=e=>{c.manual=e.target.value;change();render()};
+$('restore').onclick=()=>{delete c.manual;change();render()};
+$('checked').onchange=e=>{c.verified=e.target.checked;$('status').textContent=c.verified?'Marked verified locally':'Unverified'};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(finalText(c));$('status').textContent='Copied'}catch{$('full').open=true;$('draft').select();$('status').textContent='Press ⌘C to copy'}};
+$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(record(c),null,2)],{type:'application/json'}));a.download='review-'+c.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+document.onkeydown=e=>{if(e.target.matches('input,textarea,select')||!spots.length||c.manual!=null)return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();choose(idx+(e.key==='ArrowRight'?1:-1))}};
+load()
+</script></html>
