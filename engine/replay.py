@@ -1,7 +1,7 @@
 """Replay saved dictation sessions through a running engine and score the settled text against the
 user's corrected text. Nothing is saved: the replayed sessions only live in the engine's memory.
 
-    uv run engine/replay.py --port 8767 [--fast] [--json out.json] [session ...]
+    uv run --extra experiments engine/replay.py --port 8767 [--fast] [--json out.json] [session ...]
 
 --fast feeds the next 250 ms chunk as soon as the engine has run its voice detection over the last one,
 so phrases are cut exactly as in real time (decisions depend only on the audio, one chunk per step).

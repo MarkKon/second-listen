@@ -999,7 +999,6 @@ name = "second-listen"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "accelerate" },
     { name = "huggingface-hub" },
     { name = "jiwer" },
     { name = "mlx" },
@@ -1007,24 +1006,25 @@ dependencies = [
     { name = "psutil" },
     { name = "soundfile" },
     { name = "tokenizers" },
-    { name = "torch" },
-    { name = "torchaudio" },
-    { name = "transformers", extra = ["audio", "torch"] },
 ]
 
 [package.optional-dependencies]
 experiments = [
+    { name = "accelerate" },
     { name = "moonshine-voice" },
     { name = "pandas" },
     { name = "parakeet-mlx" },
     { name = "peft" },
     { name = "pyarrow" },
     { name = "rapidfuzz" },
+    { name = "torch" },
+    { name = "torchaudio" },
+    { name = "transformers", extra = ["audio", "torch"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "accelerate", specifier = "==1.16.0" },
+    { name = "accelerate", marker = "extra == 'experiments'", specifier = "==1.16.0" },
     { name = "huggingface-hub", specifier = "==2.8.0" },
     { name = "jiwer", specifier = "==4.0.0" },
     { name = "mlx", specifier = "==0.33.0" },
@@ -1038,9 +1038,9 @@ requires-dist = [
     { name = "rapidfuzz", marker = "extra == 'experiments'", specifier = "==4.0.1" },
     { name = "soundfile", specifier = "==0.14.0" },
     { name = "tokenizers", specifier = "==0.23.3" },
-    { name = "torch", specifier = "==2.16.0" },
-    { name = "torchaudio", specifier = "==2.11.1" },
-    { name = "transformers", extras = ["torch", "audio"], specifier = "==5.27.1" },
+    { name = "torch", marker = "extra == 'experiments'", specifier = "==2.16.0" },
+    { name = "torchaudio", marker = "extra == 'experiments'", specifier = "==2.11.1" },
+    { name = "transformers", extras = ["torch", "audio"], marker = "extra == 'experiments'", specifier = "==5.27.1" },
 ]
 provides-extras = ["experiments"]
 

@@ -1,5 +1,6 @@
 """Integration test against a private engine. Never connect to the user's running app."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +35,10 @@ class ConfigurationTest(unittest.TestCase):
         self.fail(f'timed out waiting for {path}')
 
     def setUp(self):
+        root = Path(os.environ.get('SECOND_LISTEN_DATA', '~/data/second-listen')).expanduser()
+        self.audio = Path(os.environ.get('SECOND_LISTEN_TEST_AUDIO', root / 'test/1356.wav')).expanduser()
+        if not self.audio.is_file():
+            self.fail('Set SECOND_LISTEN_TEST_AUDIO to a 16 kHz mono speech WAV')
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             port = sock.getsockname()[1]
@@ -65,7 +70,7 @@ class ConfigurationTest(unittest.TestCase):
         change = dict(check=True, context_s=12.5, revise=False, join=False, redecode_ms=200, cache_limit_mb=64)
         self.assertEqual(self.api('config', change), base | change)
         self.assertTrue(self.api('health')['check_ready'])
-        audio, sr = sf.read(Path('~/data/second-listen/test/1356.wav').expanduser(), frames=16000 * 6, dtype='int16')
+        audio, sr = sf.read(self.audio, frames=16000 * 6, dtype='int16')
         self.assertEqual(sr, 16000)
         self.api('audio/' + sid, audio.tobytes())
         self.api('stop/' + sid, {})

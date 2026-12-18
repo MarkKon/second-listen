@@ -1,5 +1,5 @@
 """Score models on the read-aloud ground truth (groundtruth/data, status ok, latest take per prompt).
-Usage: uv run experiments/cohere/eval_gt.py [models...]  -> gt_hyps.jsonl (cached) and a table."""
+Usage: uv run --extra experiments experiments/cohere/eval_gt.py [models...]  -> gt_hyps.jsonl (cached) and a table."""
 import json, sys, re, collections
 from pathlib import Path
 import jiwer

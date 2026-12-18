@@ -1,4 +1,3 @@
-// swiftc Sources/SecondListen/Review.swift Tests/ReviewTests.swift -o /tmp/sl-review && /tmp/sl-review
 import Foundation
 
 func check<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "\(a) != \(b)") }

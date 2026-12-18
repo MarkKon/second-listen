@@ -3,7 +3,12 @@ import Foundation
 /// Settings live in ~/Library/Application Support/Second Listen/settings.json.
 /// Unknown keys are ignored, missing keys get defaults, so the file can be edited by hand.
 struct Settings: Codable, Equatable {
-    static let defaultRoot = NSHomeDirectory() + "/Documents/Repositories/__tools/second-listen"
+    // The installed bundle still uses the engine from the checkout it was built in.
+    static let defaultRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // SecondListen
+        .deletingLastPathComponent() // Sources
+        .deletingLastPathComponent() // app
+        .deletingLastPathComponent().path
     static let dataRoot = ProcessInfo.processInfo.environment["SECOND_LISTEN_DATA"].map {
         ($0 as NSString).expandingTildeInPath
     } ?? NSHomeDirectory() + "/data/second-listen"

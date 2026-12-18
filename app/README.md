@@ -5,6 +5,9 @@ Press **⌥Space**, talk, press **⌥Space** again: the text is on the clipboard
 
 ## Build and launch
 
+Follow the [first-run instructions](../README.md#first-run) for dependencies and models.
+The commands below run from `app/`.
+
 ```sh
 ./build.sh                          # swift build -c release + .app bundle + ad-hoc codesign
 open "build/Second Listen.app"
@@ -168,6 +171,8 @@ still lose data. File-based tests skip recovery writes.
 
 ## Testing without a microphone
 
+Run `./test.sh` for the standalone Swift suites. The following optional end-to-end test uses the real app.
+
 ```sh
 "build/Second Listen.app/Contents/MacOS/SecondListen" --test-audio ~/data/second-listen/test/1356.wav \
     [--test-snapshots DIR] [--test-edit-during OPS] [--test-edit OPS] [--test-finish verify|close|hotkey|discard] [--test-quit]
@@ -188,16 +193,13 @@ needed).
 - `--test-quit` closes (saving unverified) and quits.
 
 Tests overwrite the clipboard. Except for discard, they save real sessions. Match the TEST sid
-and timestamp in the log before removing only your own test sessions. Run alignment tests without
-Xcode using `swiftc Sources/SecondListen/Review.swift Tests/ReviewTests.swift -o /tmp/sl-review && /tmp/sl-review`.
-Test-only environment overrides: `SECOND_LISTEN_ENGINE_URL`, `SECOND_LISTEN_ENGINE_COMMAND`,
-`SECOND_LISTEN_THRESHOLD`.
-
-Settings regression tests from this directory run with
-`swiftc Sources/SecondListen/{Settings,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift Tests/SettingsTests.swift -o /tmp/sl-settings && /tmp/sl-settings`.
+and timestamp in the log before removing only your own test sessions.
+Test-only environment overrides include `SECOND_LISTEN_ENGINE_URL`, `SECOND_LISTEN_ENGINE_COMMAND`
+and `SECOND_LISTEN_THRESHOLD`.
 
 ## Source map
 
 `Sources/SecondListen/`: `AppDelegate` (menu bar, launch, quit), `DictationController` (session flow),
 `Overlay` (panel, transcript rendering, in-place fixing), `Review` (span alignment), `Recovery` (local WAV and text), `AudioCapture`, `EngineClient` (HTTP API),
-`EngineManager` (health, start/stop engine), `HotKey` (Carbon), `Settings`, `SettingsWindow`.
+`EngineManager` (health, start/stop engine), `HotKey` (Carbon), `Settings`, `SettingsWindow`,
+`EngineConfiguration` (model presets), `ClipboardTranscript` (copy-only cleanup).

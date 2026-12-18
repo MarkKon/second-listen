@@ -9,7 +9,7 @@ exact prefix-verified decoding and bounded Metal cache memory.
 ```
 uv run engine/server.py [--port 8767] [--host 127.0.0.1] [--no-check] [--nano-bits 8] [--check-bits 4] [--cache-limit-mb 128] [--no-join] [--context-s 20] [--no-revise]
 uv run engine/test_engine.py ~/data/second-listen/test/1356.wav --port 8767
-uv run engine/replay.py --port 8767 --fast [--json out.json] [session ...]
+uv run --extra experiments engine/replay.py --port 8767 --fast [--json out.json] [session ...]
 ```
 
 `replay.py` streams each saved session's `audio.wav` through a running engine and scores the settled text
@@ -54,7 +54,7 @@ change during dictation returns 409. Retry after the session settles. New weight
 before publication, so allow temporary space for both copies. Queued second opinions
 can finish with the old model. Completed transcripts and edits stay available.
 
-Run `uv run engine/test_config.py` with the local models and test WAV available.
+Run `make integration` from the root with cached models and [a test WAV](../README.md#development).
 It starts its own temporary server, exercises all precisions and saves only to a temporary directory.
 
 ## How it works
@@ -172,7 +172,7 @@ Fields only ever get added. Clients should ignore unknown keys.
 
 ## Data format
 
-`POST /api/save` writes `../../~/data/second-listen/dictation/<session>/`:
+`POST /api/save` writes `~/data/second-listen/dictation/<session>/`:
 
 - `audio.wav`: the whole session, 16 kHz mono PCM16.
 - `session.json`: `{session, saved_at, model, check_model, mode: "verbatim", audio, duration, verified, split: "eval", segments, note}`.

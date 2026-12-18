@@ -7,10 +7,6 @@ dependencies = [
     "mlx==0.33.0",
     "tokenizers==0.23.3",
     "huggingface-hub==2.8.0",
-    "torch==2.16.0",
-    "torchaudio==2.11.1",
-    "transformers[torch,audio]==5.27.1",
-    "accelerate==1.16.0",
     "numpy==2.5.5",
     "soundfile==0.14.0",
     "jiwer==4.0.0",
@@ -20,6 +16,10 @@ dependencies = [
 [project.optional-dependencies]
 # model comparisons, fine-tuning check, Moonshine entropy pilot
 experiments = [
+    "torch==2.16.0",
+    "torchaudio==2.11.1",
+    "transformers[torch,audio]==5.27.1",
+    "accelerate==1.16.0",
     "peft==0.22.0",
     "parakeet-mlx==0.8.2",
     "moonshine-voice==0.1.6",

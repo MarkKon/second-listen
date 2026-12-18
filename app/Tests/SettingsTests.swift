@@ -1,4 +1,3 @@
-// swiftc Sources/SecondListen/{Settings,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift Tests/SettingsTests.swift -o /tmp/sl-settings && /tmp/sl-settings
 import Foundation
 
 @main
@@ -7,6 +6,9 @@ struct SettingsTests {
         let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hotkey":"ctrl+shift+d","autoHideSeconds":0}"#.utf8))
         precondition(old.hotkey == "ctrl+shift+d" && old.autoHideSeconds == 0)
         precondition(old.model.preset == .balanced && old.reviewHotkey == "ctrl+option+r")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().path
+        precondition(old.projectRoot == root && old.enginePython == root + "/.venv/bin/python")
         var new = old
         new.engineURL = "http://localhost:9031/"
         new.sessionsFolder = "/tmp/Test Sessions"

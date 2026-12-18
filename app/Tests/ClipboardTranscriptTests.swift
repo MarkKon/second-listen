@@ -1,4 +1,3 @@
-// swiftc Sources/SecondListen/ClipboardTranscript.swift Tests/ClipboardTranscriptTests.swift -o /tmp/sl-copy && /tmp/sl-copy
 import Foundation
 
 @main
