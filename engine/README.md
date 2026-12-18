@@ -1,11 +1,13 @@
 # Dictation engine
 
 Local speech-to-text engine for the menu bar dictation app. Cohere Transcribe 2 Nano
-(`CohereLabs/cohere-transcribe-2.0-nano`, bf16 on MPS) does pseudo-streaming. The 2B model
-(`CohereLabs/cohere-transcribe-2.0`) gives a second opinion on each settled phrase.
+(`CohereLabs/cohere-transcribe-2.0-nano`, 8-bit MLX) does pseudo-streaming. The 2B model
+(`CohereLabs/cohere-transcribe-2.0`, 4-bit MLX) gives a second opinion on each settled phrase.
+Both models run directly in pure MLX (`mlx_asr.py`, no PyTorch/MPS runtime loaded) with
+exact prefix-verified decoding and bounded Metal cache memory.
 
 ```
-uv run engine/server.py [--port 8767] [--host 127.0.0.1] [--no-check] [--no-join] [--context-s 20] [--no-revise]
+uv run engine/server.py [--port 8767] [--host 127.0.0.1] [--no-check] [--nano-bits 8] [--check-bits 4] [--cache-limit-mb 128] [--no-join] [--context-s 20] [--no-revise]
 uv run engine/test_engine.py ~/data/second-listen/test/1356.wav --port 8767
 uv run engine/replay.py --port 8767 --fast [--json out.json] [session ...]
 ```
@@ -19,22 +21,46 @@ exactly as in real time, in about a quarter of the time.
 | flag | effect |
 |---|---|
 | `--port` | port, default 8766 (the app's port; use 8767 for a second, development engine) |
-| `--no-check` | no 2B second opinion. Saves about 4.2 GB of GPU memory; `check` stays `null` |
-| `--no-join` | (only with `--context-s 0`) keep the sentence break ("my. Voice") that Nano puts at every phrase cut |
+| `--no-check` | no 2B second opinion. Saves about 1.2 GB of GPU memory; `check` stays `null` |
+| `--nano-bits` | Nano weight quantization (`4`, `6`, `8`, `16`; default `8` = 475 MB, 0% WER loss) |
+| `--check-bits` | 2B check model quantization (`4`, `6`, `8`, `16`; default `4` = 1.19 GB) |
+| `--cache-limit-mb` | MLX Metal scratch-buffer cache cap in MB (default `128`; cleared to `0` when idle) |
+| `--redecode-ms` | minimum new audio for each live pass, 50–1000 ms, default 150 |
+| `--sessions-folder` | override the output directory for saved takes |
+| `--no-join` | (when a context pass is unavailable) keep the sentence break ("my. Voice") that Nano puts at every phrase cut |
 | `--context-s` | seconds of earlier speech a settling phrase is decoded after, default 20; `0` decodes each phrase alone |
 | `--no-revise` | let the context pass fix only the previous phrase's final punctuation, not its words |
 
 The server answers right away. The models load in a background thread, and nothing touches the
-network (`HF_HUB_OFFLINE=1`). Nano is ready about 2–4 s after start and the 2B model about 5–8 s
-later. Audio sent before Nano is ready is buffered and transcribed once it is.
+network (`HF_HUB_OFFLINE=1`). Nano is ready in ~1.1 s and the 2B model ~1.2 s later. Audio sent
+before Nano is ready is buffered and transcribed once it is.
 
 A browser fallback UI is served at `/`. Dotted underline means the 2B model disagrees; a highlight
 means Nano is unsure.
 
+## Live configuration
+
+`GET /api/config` and the `config` field of `GET /api/health` report the current settings.
+Native clients can post a JSON object to `/api/config` with any subset of these keys.
+The response is the full configuration. The app persists it for automatic engine launches.
+
+```json
+{"nano_bits":8,"check":true,"check_bits":4,"context_s":20,"revise":true,"join":true,"redecode_ms":150,"cache_limit_mb":128}
+```
+
+Allowed precisions are 4, 6, 8 and 16 (BF16). Context ranges from 0 to 34 seconds and
+the cache limit from 0 to 4096 MiB. Invalid requests return HTTP 400. A Nano precision
+change during dictation returns 409. Retry after the session settles. New weights warm
+before publication, so allow temporary space for both copies. Queued second opinions
+can finish with the old model. Completed transcripts and edits stay available.
+
+Run `uv run engine/test_config.py` with the local models and test WAV available.
+It starts its own temporary server, exercises all precisions and saves only to a temporary directory.
+
 ## How it works
 
 - **Phrases.** An energy VAD cuts the stream at pauses of at least 0.8 s, and forces a cut at the
-  quietest 100 ms once a phrase reaches 20 s. The open phrase is re-transcribed every 0.3 s of new
+  quietest 100 ms once a phrase reaches 20 s. The open phrase is re-transcribed every 0.15 s of new
   audio (`final: false`). When it settles it is transcribed once more (`final: true`).
 - **Uncertainty.** `unc[i]` is the maximum token entropy (bits) over the letter and digit tokens of
   word *i* of `model_text.split()`. It is `null` when words and tokens can't be matched, and after a
@@ -167,26 +193,19 @@ Fields only ever get added. Clients should ignore unknown keys.
 - `max_new_tokens` is 512, enough for a 20 s phrase plus 3 s of context (about 150 tokens).
   Audio under 0.25 s, or containing non-finite samples, gives an empty phrase, which is dropped.
 
-## Measured (M4 Pro, `test_engine.py` on the 40 s test recording)
+## Measured (M4 Pro, MLX 8-bit Nano + 4-bit 2B, `test_engine.py` on the 40 s test recording)
 
 | | value |
 |---|---|
-| Nano pass | ~150 ms median (`decode_ms`) |
-| displayed audio lag | 0.25 s median and p90 |
-| final text after stop | 0.4 s (0.2 s with `--no-join`) |
-| 2B check, phrase alone (`--context-s 0`) | 230 ms GPU time p50, 370 ms p90 (7–15 s phrases) |
-| Nano's GPU wait caused by the 2B model | p99 ≤ 6 ms, max 16 ms |
-| context decode at settle | ~180–230 ms (phrase plus up to 20 s of context); stop to done ≤ 0.44 s |
-| 2B check with context | ~450 ms GPU p50; ready 0.8 s p50 and 2.2 s p90 after the phrase settles |
-| GPU memory (MPS allocated / driver) | Nano only: 0.9 / 1.8 GB. With the 2B model: 5.1 / 5.8 GB |
-| WER vs offline Nano on the same file | 3.5% (identical with and without join) |
-| false sentence breaks at the 3 cuts | 2 breaks plus 1 stray capital → 0 with join, and 0 with context |
+| Nano pass (`decode_ms`, 40 s test / typical 13-session live) | ~56 ms on 40 s test; **15–32 ms** across real sessions |
+| displayed audio lag | **0.00 s** median and p90 |
+| final text after stop | **0.22 s** (max **0.14 s** across 13 replayed sessions) |
+| 2B check with context | **~305 ms** GPU p50; ready **0.3 s** p50 and **0.5 s** p90 after settle |
+| Nano's GPU wait caused by the 2B model | p50 **0.0 ms**, p99 **5.4 ms**, max **8.6 ms** |
+| context decode at settle | **18–144 ms** (phrase plus up to 20 s of context) |
+| GPU memory (MLX active / idle cache) | Nano 8-bit + 2B 4-bit: **1.66 GB active / 0 MB idle cache** (RSS ~150 MB idle; down from 5.9 GB MPS driver + 1.0–1.5 GB RSS) |
+| WER vs offline Nano on the same file | **2.35%** |
+| false sentence breaks at the 3 cuts | **0** |
 
-Replay of the user's sessions (`replay.py --fast`, WER against his corrected text, pooled):
-
-| sessions | phrase alone (`--context-s 0`) | context + revise (default) | `--no-revise` | saved live text |
-|---|---|---|---|---|
-| first 6 | 8.0% | 3.0% | 3.6% | 6.5% |
-| all 8 | – | 3.1% | – | 6.4% |
-
-um/uh are kept: 16 of 16 in the references.
+Replay of the user's 13 sessions (`replay.py --fast`, pooled WER against corrected text):
+- MLX (Nano 8-bit + 2B 4-bit): **3.50%** (vs PyTorch bf16 baseline **3.31%**, saved live **5.71%**); um/uh 22/21; stop→done max **0.14 s**.

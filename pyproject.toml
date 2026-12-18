@@ -4,6 +4,9 @@ version = "0.1.0"
 description = "Personal speech-to-text: live dictation with correction, ground-truth collection, and fine-tuning on one voice"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "mlx==0.33.0",
+    "tokenizers==0.23.3",
+    "huggingface-hub==2.8.0",
     "torch==2.16.0",
     "torchaudio==2.11.1",
     "transformers[torch,audio]==5.27.1",

@@ -10,20 +10,24 @@ audio as context (fixes "based on my. Voice so that"), and the 2B model transcri
 separate low-priority worker (`check`). Both workers share the GPU through an arbiter that always lets
 Nano go first: the 2B model yields between encoder layers and decoder steps whenever Nano is waiting.
 """
+import gc
 import argparse, datetime, difflib, io, json, logging, queue, re, resource, sys, threading, time, traceback, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 import os
 os.environ.setdefault('HF_HUB_OFFLINE', '1')        # local engine: never call the Hub at startup
-import numpy as np, soundfile as sf
+import mlx.core as mx, numpy as np, psutil, soundfile as sf
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path: sys.path.insert(0, str(HERE))
+from mlx_asr import MlxAsr as Asr
 DATA_ROOT = Path(os.environ.get('SECOND_LISTEN_DATA', '~/data/second-listen')).expanduser()   # private data, never in git
 OUT = DATA_ROOT / 'dictation'
 TEST_AUDIO = DATA_ROOT / 'test'                 # local test audio for the page's test hook only
 
 SR, FRAME = 16000, 480                          # 30 ms VAD frames
-PAUSE_S, MIN_SEG_S, MAX_SEG_S, REDECODE_S = 0.8, 0.8, 20.0, 0.3
+PAUSE_S, MIN_SEG_S, MAX_SEG_S, REDECODE_S = 0.8, 0.8, 20.0, 0.15
+IDLE_CACHE_CLEAR_S = 5.0                        # release MLX scratch buffer pool after idle (weights stay resident)
 CTX_S, JOIN_MAX_PAUSE_S = 3.0, 2.0              # --no-context only: context for the boundary decision; longer pauses stay breaks
 PAD_BEFORE_S, PAD_AFTER_S, GAP_S = 0.3, 0.25, 0.3  # speech-only context: margins around voiced parts, silence between phrases
 MAX_CLIP_S = 34.0                               # Nano's feature extractor splits audio over 35 s into chunks
@@ -68,9 +72,7 @@ class Gpu:
             self.busy = False; self.cv.notify_all()
 
     def yield_(self):
-        import torch
-        torch.mps.synchronize()                 # keep the GPU queue shallow, so a hand-over waits for one layer only
-        if self.nano_waiting:                   # unsynchronised read is fine: worst case one step late
+        if self.nano_waiting:                   # caller already evaluated its shallow MLX chunk before yielding
             t = time.perf_counter(); self.release(); self.acquire(False); self.yielded_s += time.perf_counter() - t
 
 
@@ -81,98 +83,114 @@ class _Hold:
 
 
 GPU = Gpu()
+WORK_EVENT = threading.Event()
 
 
 # ---------------------------------------------------------------- models
-class Asr:
-    def __init__(self, mid, yield_fn=None):
-        import torch
-        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
-        self.mid, self.torch = mid, torch
-        self.proc = AutoProcessor.from_pretrained(mid)
-        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(mid, dtype=torch.bfloat16).to('mps').eval()
-        self.model.generation_config.max_length = None      # we pass max_new_tokens; silences a warning per call
-        self.yield_fn = yield_fn                            # called between decoder steps and before each encoder layer
-        if yield_fn is not None:
-            for layer in self.model.model.encoder.layers: layer.register_forward_pre_hook(lambda *a: yield_fn())
-
-    def transcribe(self, a: np.ndarray, scores=True, times=False):
-        """(text, unc), or with `times` (text, unc, times).
-        unc: one uncertainty per whitespace word of text, the max entropy (bits) of the word's letter/digit
-        tokens (punctuation tokens mostly encode formatting choices); None if words and tokens can't be
-        matched up or the audio was chunked. times: (start, end) in seconds per whitespace word, from the
-        model's word timestamp heads (same encoder pass); None for punctuation-only words; times itself is
-        None if the words couldn't all be timed."""
-        torch = self.torch
-        want_times = times
-        if len(a) < 0.25 * SR or not np.isfinite(a).all(): return ('', [], []) if want_times else ('', [])
-        x = self.proc.apply_transcription_request(a.astype(np.float32), language='en', transcript_mode='verbatim').to('mps', dtype=self.model.dtype)
-        single = x['decoder_input_ids'].shape[0] == 1          # long audio is chunked: no scores or times then
-        times = times and single
-        kw, yield_fn = {}, self.yield_fn
-        if yield_fn is not None:
-            from transformers import StoppingCriteria, StoppingCriteriaList
-            class Yield(StoppingCriteria):
-                def __call__(self, input_ids, scores, **k):
-                    yield_fn(); return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
-            kw['stopping_criteria'] = StoppingCriteriaList([Yield()])
-        if times: kw['return_alignment_logits'] = True          # implies return_dict_in_generate
-        else: kw['return_dict_in_generate'] = True
-        with torch.inference_mode():
-            out = self.model.generate(**x, max_new_tokens=MAX_NEW_TOKENS, output_scores=scores and single, **kw)
-            text = self.proc.decode(out.sequences, skip_special_tokens=True, audio_chunk_index=x['audio_chunk_index'])[0].strip()
-            ent = None
-            if scores and single:
-                lp = torch.stack([s[0].float() for s in out.scores]).log_softmax(-1)
-                ent = (-(lp.exp() * lp).sum(-1) / np.log(2)).cpu().tolist()
-        unc = None
-        if ent is not None:
-            gen = out.sequences[0, x['decoder_input_ids'].shape[1]:].tolist()
-            words = []
-            for tok, h in zip(self.proc.tokenizer.convert_ids_to_tokens(gen), ent):
-                if tok.startswith('<|'): continue
-                if tok.startswith('▁') or not words: words.append([tok.lstrip('▁'), 0.0])
-                else: words[-1][0] += tok
-                if any(c.isalnum() for c in tok): words[-1][1] = max(words[-1][1], h)
-            words = [w for w in words if w[0]]
-            if [w[0] for w in words] == text.split(): unc = [round(w[1], 2) for w in words]
-        if not want_times: return text, unc
-        return text, unc, self._word_times(text, out.alignment_logits, x['attention_mask']) if times else None
-
-    def _word_times(self, text, logits, mask):
-        try:
-            r = self.proc.align_word_timestamps(text, logits, mask, language='en')
-        except Exception:
-            log.warning('word timing failed:\n%s', traceback.format_exc()); return None
-        if r['unaligned_words'] or r['alignment_error']: return None
-        chunks, k, out = r['chunks'], 0, []
-        for w in text.split():
-            if k < len(chunks) and chunks[k]['text'] == w: out.append(tuple(chunks[k]['timestamp'])); k += 1
-            else: out.append(None)                              # punctuation only: no CTC label, not timed
-        if k != len(chunks): return None
-        return out
-
-
 class Models:
     def __init__(self):
         self.nano = self.check = None
         self.ready = threading.Event()          # Nano loaded and warmed up
         self.check_ready = threading.Event()
+        self.loaded = threading.Event()
         self.error = None
 
+    @staticmethod
+    def warmed(bits, check=False):
+        options = dict(yield_fn=GPU.yield_, should_yield=lambda: GPU.nano_waiting > 0) if check else {}
+        model = Asr(CHECK_ID if check else NANO_ID, bits=None if bits == 16 else bits,
+                    quantize_embed=bits != 16, **options)
+        dummy = (np.random.default_rng(0).standard_normal(SR) * 1e-3).astype(np.float32)
+        with GPU.low() if check else GPU.nano():
+            model.transcribe(dummy, scores=not check, times=True)
+            mx.clear_cache()
+        return model
+
     def load(self):
-        try:
-            t = time.time()
-            self.nano = Asr(NANO_ID)
-            with GPU.nano(): self.nano.transcribe((np.random.default_rng(0).standard_normal(SR) * 1e-3).astype(np.float32))
-            self.ready.set(); log.info('Nano ready in %.1fs', time.time() - t)
-            if ARGS.check:
-                t = time.time()
-                m = Asr(CHECK_ID, yield_fn=GPU.yield_)
-                with GPU.low(): m.transcribe((np.random.default_rng(0).standard_normal(SR) * 1e-3).astype(np.float32), scores=False)
-                self.check = m; self.check_ready.set(); log.info('2B check model ready in %.1fs', time.time() - t)
-        except Exception as e:
-            self.error = repr(e); log.error('model load failed:\n%s', traceback.format_exc())
+        with CONFIG_LOCK:
+            try:
+                mx.set_cache_limit(ARGS.cache_limit_mb * 2**20)
+                self.nano = self.warmed(ARGS.nano_bits)
+                self.ready.set()
+                log.info('Nano ready (%s-bit MLX)', ARGS.nano_bits)
+                if ARGS.check:
+                    self.check = self.warmed(ARGS.check_bits, check=True)
+                    self.check_ready.set()
+                    log.info('2B ready (%s-bit MLX)', ARGS.check_bits)
+            except Exception as e:
+                self.error = repr(e)
+                log.exception('model load failed')
+            finally:
+                # A failed optional model must not strand queued checks.
+                self.loaded.set()
+
+    def configure(self, changes):
+        global ARGS
+        with CONFIG_LOCK:
+            if not self.ready.is_set():
+                raise Conflict('Nano is still starting')
+            new = validated(ARGS, changes)
+            nano_changed = new.nano_bits != ARGS.nano_bits
+            check_changed = new.check and (self.check is None or new.check_bits != ARGS.check_bits)
+            disabling = not new.check and self.check is not None
+            if nano_changed:
+                with SESSIONS_LOCK:
+                    require_idle()
+            # Warm replacements before publishing anything. Live Nano keeps running
+            # while the optional model loads. A new take may start during warm-up.
+            nano = self.warmed(new.nano_bits) if nano_changed else self.nano
+            check = self.warmed(new.check_bits, check=True) if check_changed else self.check
+            with SESSIONS_LOCK:
+                if nano_changed:
+                    require_idle()
+                mx.set_cache_limit(new.cache_limit_mb * 2**20)
+                self.nano = nano
+                self.check = check if new.check else None
+                if self.check is None:
+                    self.check_ready.clear()
+                else:
+                    self.check_ready.set()
+                self.error = None
+                ARGS = new
+            if nano_changed or check_changed or disabling:
+                del check
+                gc.collect()
+                mx.clear_cache()
+            return configuration()
+
+
+CONFIG_LOCK = threading.Lock()
+RANGES = {'context_s': (0, 34), 'redecode_ms': (50, 1000), 'cache_limit_mb': (0, 4096)}
+FLAGS = ('check', 'revise', 'join')
+BITS = ('nano_bits', 'check_bits')
+
+
+def configuration():
+    args = ARGS
+    return {k: getattr(args, k) for k in (*RANGES, *FLAGS, *BITS)}
+
+
+def validated(args, changes):
+    if not isinstance(changes, dict):
+        raise ValueError('expected a JSON object')
+    for k, v in changes.items():
+        if k in FLAGS:
+            valid = type(v) is bool
+        elif k in BITS:
+            valid = type(v) is int and v in (4, 6, 8, 16)
+        elif k in RANGES:
+            lo, hi = RANGES[k]
+            valid = (type(v) is int or (k == 'context_s' and type(v) is float)) and lo <= v <= hi
+        else:
+            raise ValueError(f'unknown setting: {k}')
+        if not valid:
+            raise ValueError(f'invalid value for {k}')
+    return argparse.Namespace(**(vars(args) | changes))
+
+
+def require_idle():
+    if any(not s.finished() for s in SESSIONS.values()):
+        raise Conflict('Waiting for dictation to finish')
 
 
 MODELS = Models()
@@ -180,9 +198,11 @@ MODELS = Models()
 
 def gpu_mem():
     try:
-        import torch
-        return dict(mps_allocated_mb=round(torch.mps.current_allocated_memory() / 2**20),
-                    mps_driver_mb=round(torch.mps.driver_allocated_memory() / 2**20),
+        return dict(backend='mlx',
+                    mlx_active_mb=round(mx.get_active_memory() / 2**20),
+                    mlx_cache_mb=round(mx.get_cache_memory() / 2**20),
+                    mlx_peak_mb=round(mx.get_peak_memory() / 2**20),
+                    rss_mb=round(psutil.Process().memory_info().rss / 2**20),
                     peak_rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20))
     except Exception:
         return None
@@ -301,15 +321,19 @@ class Session:
         self.vad_pos = 0
         self.last_decode_len = 0
         self.live = None              # (start, end, text, unc) of the last live pass over the open phrase
+        self.live_tokens = None       # token ids of last live pass, for exact prefix verification
         self.stopped = False
         self.saved = None
         self.decode_ms = []
         self.final_ms = []            # time to decode a settling phrase (with its context)
         self.checks_pending = 0
+        self.used_check = False
+        self.nano_bits = ARGS.nano_bits
         self.joins = 0
         self.typed = {}               # after_segment id (None: at the start) -> {after_segment, text, at}
         self.edit_t = {}              # segment id -> time of its last edit (for coalescing)
         self.finalizing = False
+        self.stepping = False
         self.lock = threading.RLock()
 
     # ---- HTTP threads
@@ -318,10 +342,13 @@ class Session:
             self.touched = time.time()
             if len(self.audio) / SR > MAX_SESSION_S: raise ValueError('session too long')
             self.audio.append(pcm)
+        WORK_EVENT.set()
 
     def finished(self):
         with self.lock:
-            return (self.stopped and not self.finalizing and all(s['final'] for s in self.segments)
+            return (self.stopped and not self.stepping and not self.finalizing
+                    and (self.last_voice is None or self.last_voice <= self.seg_start)
+                    and all(s['final'] for s in self.segments)
                     and self.vad_pos + FRAME > len(self.audio))
 
 
@@ -419,7 +446,7 @@ class Session:
         sf.write(d / 'audio.wav', (np.clip(audio, -1, 1) * 32767).astype(np.int16), SR, subtype='PCM_16')
         for s in segs: s['status'] = 'gold' if verified else ('corrected' if s['edits'] else 'unreviewed')
         meta = dict(session=self.id, saved_at=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-                    model=NANO_ID, check_model=CHECK_ID if ARGS.check else None, mode='verbatim', audio='audio.wav',
+                    model=NANO_ID, nano_bits=self.nano_bits, check_model=CHECK_ID if self.used_check else None, mode='verbatim', audio='audio.wav',
                     duration=round(len(audio) / SR, 2), verified=verified, split='eval', segments=segs, typed=typed,
                     note='status: gold = user confirmed whole session; corrected = user edited this segment; '
                          'unreviewed = model text only. Segment times are seconds into audio.wav. '
@@ -432,7 +459,18 @@ class Session:
 
     # ---- Nano worker thread
     def step(self):
-        with self.lock: audio = self.audio.view()
+        # VAD may reach the end before the first live decode has published a
+        # segment. A concurrent stop must not report done or allow a Nano swap.
+        with self.lock:
+            if self.finished(): return
+            self.stepping = True
+            audio = self.audio.view()
+        try:
+            self._step(audio)
+        finally:
+            with self.lock: self.stepping = False
+
+    def _step(self, audio):
         while self.vad_pos + FRAME <= len(audio):
             f = audio[self.vad_pos:self.vad_pos + FRAME]
             db = 10 * np.log10(np.mean(f ** 2) + 1e-10)
@@ -454,10 +492,11 @@ class Session:
             close_at = len(audio)
         if close_at is not None:
             self._finalize(audio, min(close_at, len(audio)))
-        elif voiced and (len(audio) - self.last_decode_len) / SR >= REDECODE_S:
+        elif voiced and (len(audio) - self.last_decode_len) / SR >= ARGS.redecode_ms / 1000:
             self.last_decode_len = len(audio)
-            text, unc = self._nano(audio[self.seg_start:])
+            text, unc, toks = self._nano(audio[self.seg_start:], draft_tokens=self.live_tokens, return_tokens=True)
             self.live = (self.seg_start, len(audio), text, unc)
+            self.live_tokens = toks
             with self.lock:
                 seg = self._open_seg()
                 seg.update(start=self.seg_start / SR, end=len(audio) / SR, text=text, model_text=text, unc=unc)
@@ -480,23 +519,31 @@ class Session:
                       min(end, voice[1] + int(PAD_AFTER_S * SR)) if voice[1] is not None else end)]
             t0 = time.perf_counter()
             ctx = self._context_decode(audio, start, end, voice) if ARGS.context_s > 0 else None
-            if ctx is None: text, unc = self._nano(audio[start:end])
+            alone_toks = None
+            if ctx is None:
+                text, unc, alone_toks = self._nano(audio[start:end], draft_tokens=self.live_tokens, return_tokens=True)
             else:
                 text, unc = ctx['text'], ctx['unc']
                 lv = self.live                         # the phrase decoded alone: the last live pass, if it heard it all
                 if not (lv and lv[0] == start and voice[1] is not None and lv[1] >= min(end, voice[1] + int(0.1 * SR))):
-                    lv = (start, end) + self._nano(audio[start:end])
+                    t_a, u_a, alone_toks = self._nano(audio[start:end], draft_tokens=self.live_tokens, return_tokens=True)
+                    lv = (start, end, t_a, u_a)
+                else:
+                    alone_toks = self.live_tokens
                 text, unc = keep_fillers(text, unc, lv[2], lower=not ctx['sentence_end_before'])
             self.final_ms = self.final_ms[-99:] + [1000 * (time.perf_counter() - t0)]
             with self.lock:
                 self.seg_start = end; self.last_decode_len = end; self.last_voice = None; self.first_voice = None
+                self.live_tokens = None
                 seg = self._open_seg()
                 seg.update(start=start / SR, end=end / SR, text=text, model_text=text, unc=unc, final=True, _voice=voice, _spans=spans)
                 if not text: self.segments.remove(seg); return
                 prev = self.segments[-2] if len(self.segments) >= 2 and self.segments[-2] is not seg else None
-                if ARGS.check:
-                    if ctx is None: CHECKS.submit(self, seg['id'], audio[start:end].copy())
-                    else: CHECKS.submit(self, seg['id'], ctx['audio'], ctx['cut_s'], audio[start:end].copy())
+                checker = MODELS.check
+                if checker is not None or (not MODELS.loaded.is_set() and ARGS.check):
+                    self.used_check = True
+                    if ctx is None: CHECKS.submit(checker, self, seg['id'], audio[start:end].copy(), draft_tokens=alone_toks)
+                    else: CHECKS.submit(checker, self, seg['id'], ctx['audio'], ctx['cut_s'], audio[start:end].copy(), draft_tokens=ctx.get('tokens'))
                 if ctx is not None and prev is not None and prev is ctx['prev_seg']: self._revise_prev(prev, ctx)
             if ARGS.join and prev is not None and ctx is None: self._join(audio, prev, seg)
         finally:
@@ -533,7 +580,19 @@ class Session:
             offs.append(o); parts += [audio[a0:a1], gap]; o += a1 - a0 + len(gap)
         cut = o                                                  # the new phrase starts here in the concatenation
         x = np.concatenate(parts + [audio[c0:end]])
-        text, unc, times = self._nano(x, times=True)
+        # Build exact-verification draft tokens from the context phrases + last live pass (only when oldest piece isn't partial)
+        draft_tokens = None
+        if not pieces[0][3]:
+            seen_ids, ctx_texts = set(), []
+            for ps_i, _, _, _ in pieces:
+                if ps_i['id'] not in seen_ids:
+                    seen_ids.add(ps_i['id'])
+                    if ps_i['model_text']: ctx_texts.append(ps_i['model_text'])
+            if self.live and self.live[0] == start and self.live[2]:
+                ctx_texts.append(self.live[2])
+            if ctx_texts:
+                draft_tokens = MODELS.nano.tok.encode(' '.join(ctx_texts), add_special_tokens=False).ids
+        text, unc, times, ctx_tokens = self._nano(x, times=True, draft_tokens=draft_tokens, return_tokens=True)
         if times is None:
             log.info('context decode of %s: no word times, decoding the phrase alone', self.id); return None
         words = text.split()
@@ -554,7 +613,8 @@ class Session:
             return dict(text='', unc=[], prev_seg=None, audio=x, cut_s=cut_s, sentence_end_before=True)
         sl = lambda idx: (' '.join(words[i] for i in idx), [unc[i] for i in idx] if unc is not None else None)
         before = [words[i] for i, k in enumerate(owner) if k < len(pieces)]
-        r = dict(audio=x, cut_s=cut_s, prev_seg=None, sentence_end_before=not before or bool(re.search(r'[.?!]["\')\]]*$', before[-1])))
+        r = dict(audio=x, cut_s=cut_s, prev_seg=None, tokens=ctx_tokens,
+                 sentence_end_before=not before or bool(re.search(r'[.?!]["\')\]]*$', before[-1])))
         r['text'], r['unc'] = sl(new)
         ps, _, _, partial = pieces[-1]
         prev_idx = [i for i, k in enumerate(owner) if k == len(pieces) - 1]
@@ -602,13 +662,16 @@ class Session:
             seg['text'] = seg['model_text'] = r[1]; seg['rev'] += 1
             self.joins += 1
 
-    def _nano(self, a, scores=True, times=False):
+    def _nano(self, a, scores=True, times=False, draft_tokens=None, return_tokens=False):
         t = time.perf_counter()
         try:
-            with GPU.nano(): return MODELS.nano.transcribe(a, scores=scores, times=times)
+            with GPU.nano():
+                return MODELS.nano.transcribe(a, scores=scores, times=times,
+                                              draft_tokens=draft_tokens, return_tokens=return_tokens)
         except Exception:
             log.error('Nano failed on %.2f s of audio in %s:\n%s', len(a) / SR, self.id, traceback.format_exc())
-            return ('', None, None) if times else ('', None)
+            base = ('', None, None) if times else ('', None)
+            return base + ([],) if return_tokens else base
         finally:
             self.decode_ms = self.decode_ms[-99:] + [1000 * (time.perf_counter() - t)]
 
@@ -634,6 +697,8 @@ def evict():
 def nano_worker():
     MODELS.ready.wait()
     last_evict = 0
+    last_busy = time.time()
+    cache_cleared = True
     while True:
         busy = False
         try:
@@ -644,33 +709,52 @@ def nano_worker():
                     try: s.step()
                     except Exception: log.error('step failed for %s:\n%s', s.id, traceback.format_exc()); time.sleep(0.2)
                     busy = True
+            if busy:
+                last_busy = time.time()
+                cache_cleared = False
+            elif not cache_cleared and CHECKS.idle() and time.time() - last_busy >= IDLE_CACHE_CLEAR_S:
+                with GPU.low():
+                    mx.clear_cache()
+                cache_cleared = True
         except Exception:
             log.error('worker loop:\n%s', traceback.format_exc())
-        time.sleep(0.02 if busy else 0.1)
+        WORK_EVENT.wait(timeout=0.02 if busy else 1.0)
+        WORK_EVENT.clear()
 
 
 # ---------------------------------------------------------------- 2B check worker
 class Checks:
-    def __init__(self): self.q = queue.Queue(); self.ms = []; self.gpu_ms = []; self.lag_s = []
+    def __init__(self):
+        self.q = queue.Queue()
+        self.ms = []; self.gpu_ms = []; self.lag_s = []
+        self._busy = False
 
-    def submit(self, s, seg_id, a, cut_s=None, alone=None):
+    def idle(self): return not self._busy and self.q.empty()
+
+    def submit(self, checker, s, seg_id, a, cut_s=None, alone=None, draft_tokens=None):
         """a: the phrase audio, or (with cut_s) the context audio whose words after cut_s are the phrase;
         `alone` is then the phrase audio by itself, the fallback if words can't be timed."""
         with s.lock: s.checks_pending += 1
-        self.q.put((s, seg_id, a, cut_s, alone, time.time()))
+        # Pin the submitted model through completion, even if a swap
+        # happens while this job is waiting or yielding to Nano.
+        self.q.put((s, seg_id, a, cut_s, alone, draft_tokens, time.time(), checker))
 
     def run(self):
-        MODELS.check_ready.wait()
+        MODELS.loaded.wait()
         while True:
-            s, seg_id, a, cut_s, alone, t_sub = self.q.get()
+            s, seg_id, a, cut_s, alone, draft_tokens, t_sub, model = self.q.get()
+            self._busy = True
             try:
                 if s.id not in SESSIONS: continue
+                if model is None: model = MODELS.check  # queued during startup
+                if model is None: continue
                 with GPU.low():
                     t, y0 = time.perf_counter(), GPU.yielded_s
-                    if cut_s is None: text, _ = MODELS.check.transcribe(a, scores=False)
+                    if cut_s is None:
+                        text, _ = model.transcribe(a, scores=False, draft_tokens=draft_tokens)
                     else:
-                        text, _, times = MODELS.check.transcribe(a, scores=False, times=True)
-                        if times is None: text, _ = MODELS.check.transcribe(alone, scores=False)
+                        text, _, times = model.transcribe(a, scores=False, times=True, draft_tokens=draft_tokens)
+                        if times is None: text, _ = model.transcribe(alone, scores=False)
                         else:
                             keep, last = [], False
                             for w, tt in zip(text.split(), times):
@@ -684,11 +768,13 @@ class Checks:
                 with s.lock:
                     seg = next((x for x in s.segments if x['id'] == seg_id), None)
                     if seg is not None and not seg.get('merged'):       # a merge replaced it: the originals are in its record
-                        seg['check'] = dict(model=CHECK_ID, text=text, disagree=disagreements(seg['model_text'], text),
+                        seg['check'] = dict(model=CHECK_ID, bits=model.bits or 16, text=text, disagree=disagreements(seg['model_text'], text),
                                             ms=round(gpu_ms))
             except Exception:
                 log.error('check failed for %s/%s:\n%s', s.id, seg_id, traceback.format_exc())
             finally:
+                del model
+                self._busy = False
                 with s.lock: s.checks_pending -= 1
 
 
@@ -740,9 +826,13 @@ class H(BaseHTTPRequestHandler):
         if p == '/': return self.send((HERE / 'index.html').read_bytes(), 'text/html; charset=utf-8')
         if p == '/favicon.ico': return self.send(b'', 'image/x-icon', 204)
         if p == '/api/health':
-            return self.send(dict(ok=True, ready=MODELS.ready.is_set(), model=NANO_ID, check_model=CHECK_ID if ARGS.check else None,
+            return self.send(dict(ok=True, ready=MODELS.ready.is_set(), backend='mlx',
+                                  config=configuration(), model=NANO_ID, nano_bits=ARGS.nano_bits,
+                                  check_model=CHECK_ID if ARGS.check else None,
+                                  check_bits=ARGS.check_bits if ARGS.check else None,
                                   check_ready=MODELS.check_ready.is_set(), port=ARGS.port, join=ARGS.join,
                                   context_s=ARGS.context_s, revise=ARGS.revise, merge=True, typed=True, error=MODELS.error))
+        if p == '/api/config': return self.send(configuration())
         if p == '/api/stats': return self.send(stats())
         if p.startswith('/api/state/'): return self.send(self.session(p.split('/')[3]).state())
         if p.startswith('/api/segment/'):           # /api/segment/<sid>/<seg> -> wav of that segment
@@ -756,9 +846,15 @@ class H(BaseHTTPRequestHandler):
 
     def _post(self):
         p = self.path.split('?')[0]
+        if p == '/api/config':
+            if self.headers.get_content_type() != 'application/json' or self.headers.get('Origin'):
+                return self.send({'error': 'use a native JSON client'}, code=403)
+            return self.send(MODELS.configure(json.loads(self.body())))
         if p == '/api/start':
-            self.body(); s = Session()
-            with SESSIONS_LOCK: SESSIONS[s.id] = s
+            self.body()
+            with SESSIONS_LOCK:
+                s = Session()
+                SESSIONS[s.id] = s
             return self.send(s.state())
         parts = p.split('/')
         if len(parts) < 4 or parts[1] != 'api': return self.send({'error': 'not found'}, code=404)
@@ -769,6 +865,7 @@ class H(BaseHTTPRequestHandler):
         if p.startswith('/api/stop/'):
             self.body()
             with s.lock: s.stopped = True; s.touched = time.time()
+            WORK_EVENT.set()
             return self.send(s.state())
         if p.startswith('/api/edit/'):
             j = json.loads(self.body()); s.edit(int(j['segment']), str(j['text']).strip()); return self.send(s.state())
@@ -784,25 +881,33 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
-    global ARGS
+    global ARGS, OUT
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--port', type=int, default=8766)
     ap.add_argument('--host', default='127.0.0.1')
-    ap.add_argument('--no-check', dest='check', action='store_false', help='no 2B second opinion (saves ~4 GB)')
+    ap.add_argument('--no-check', dest='check', action='store_false', help='no 2B second opinion (saves ~1.2 GB)')
+    ap.add_argument('--nano-bits', type=int, default=8, choices=(4, 6, 8, 16), help='Nano quantization bits (default 8; 16 = bf16)')
+    ap.add_argument('--check-bits', type=int, default=4, choices=(4, 6, 8, 16), help='2B check quantization bits (default 4; 16 = bf16)')
+    ap.add_argument('--cache-limit-mb', type=int, default=128, help='MLX Metal buffer cache limit in MB (default 128)')
     ap.add_argument('--no-join', dest='join', action='store_false', help='keep the sentence break Nano puts at every cut')
     ap.add_argument('--context-s', type=float, default=20.0,
                     help='decode a settling phrase after up to this many seconds of earlier speech (0: alone)')
     ap.add_argument('--no-revise', dest='revise', action='store_false',
                     help="don't replace the previous phrase's words with the context pass's (punctuation only)")
+    ap.add_argument('--redecode-ms', type=int, default=round(REDECODE_S * 1000))
+    ap.add_argument('--sessions-folder', type=Path, default=OUT)
     ARGS = ap.parse_args()
+    OUT = ARGS.sessions_folder.expanduser()
+    try: validated(ARGS, configuration())
+    except ValueError as e: ap.error(str(e))
     logging.basicConfig(level=logging.DEBUG if os.environ.get('ENGINE_DEBUG') else logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stderr)
-    import transformers; transformers.logging.set_verbosity_error()
     logging.getLogger('httpx').setLevel(logging.WARNING)
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), H); srv.daemon_threads = True
     threading.Thread(target=MODELS.load, daemon=True, name='load').start()
     threading.Thread(target=nano_worker, daemon=True, name='nano').start()
-    if ARGS.check: threading.Thread(target=CHECKS.run, daemon=True, name='check').start()
-    log.info('Dictation engine on http://%s:%d (check=%s, join=%s)', ARGS.host, ARGS.port, ARGS.check, ARGS.join)
+    threading.Thread(target=CHECKS.run, daemon=True, name='check').start()
+    log.info('Dictation engine on http://%s:%d (mlx, nano=%dbit, check=%s/%dbit, join=%s)',
+             ARGS.host, ARGS.port, ARGS.nano_bits, ARGS.check, ARGS.check_bits, ARGS.join)
     srv.serve_forever()
 
 

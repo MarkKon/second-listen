@@ -803,12 +803,14 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func normalized(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
-    /// The text exactly as the user sees it, typed text included.
-    func documentText() -> String {
-        runs.filter { $0.kind != .sep }
-            .map { normalized(storage.attributedSubstring(from: $0.range).string) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+    func clipboardTranscript() -> ClipboardTranscript {
+        ClipboardTranscript(parts: runs.compactMap { run in
+            guard run.kind != .sep else { return nil }
+            let text = normalized(storage.attributedSubstring(from: run.range).string)
+            guard !text.isEmpty else { return nil }
+            if case .seg = run.kind { return (text, true) }
+            return (text, false)
+        })
     }
 
     /// The phrase under the caret (or the one before it), for ⌥R.

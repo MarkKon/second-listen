@@ -1,0 +1,48 @@
+// swiftc Sources/SecondListen/{Settings,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift Tests/SettingsTests.swift -o /tmp/sl-settings && /tmp/sl-settings
+import Foundation
+
+@main
+struct SettingsTests {
+    @MainActor static func main() throws {
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hotkey":"ctrl+shift+d","autoHideSeconds":0}"#.utf8))
+        precondition(old.hotkey == "ctrl+shift+d" && old.autoHideSeconds == 0)
+        precondition(old.model.preset == .balanced && old.reviewHotkey == "ctrl+option+r")
+        var new = old
+        new.engineURL = "http://localhost:9031/"
+        new.sessionsFolder = "/tmp/Test Sessions"
+        new.model.context = 7.5
+        new.model.cache = 0
+        new.model.refresh = 75
+        new.model.select(.light)
+        precondition(new.model.preset == .light && !new.model.check)
+        precondition(new.resolvedEngineCommand.suffix(1) == ["--no-check"])
+        new.model.select(.quality)
+        precondition(new.model.preset == .quality && new.model.checkBits == 6)
+        precondition(new.model.context == 7.5 && new.model.cache == 0 && new.model.refresh == 75)
+        let args = new.resolvedEngineCommand
+        for (flag, value) in [("--port", "9031"), ("--cache-limit-mb", "0"), ("--context-s", "7.5"),
+                              ("--redecode-ms", "75"), ("--sessions-folder", new.sessionsFolder), ("--check-bits", "6")] {
+            precondition(args[args.firstIndex(of: flag)! + 1] == value)
+        }
+        let decoded = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(new))
+        precondition(new == decoded)
+        new.engineCommand = ["/usr/bin/env", "name with spaces", "it's", "a\"b", ""]
+        precondition(splitCommandLine(joinCommandLine(new.engineCommand)) == new.engineCommand)
+        precondition(new.resolvedEngineCommand == new.engineCommand)
+        var applied: Settings?
+        let editor = SettingsEditor(settings: new) { applied = $0; return nil }
+        editor.command = "'unfinished"
+        editor.apply()
+        precondition(editor.error != nil && applied == nil)
+        editor.revert()
+        editor.draft.reviewHotkey = ""
+        var quick = new
+        quick.model.select(.light)
+        editor.sync(quick)
+        precondition(editor.changed && !editor.draft.model.check && editor.draft.reviewHotkey == "")
+        editor.apply()
+        precondition(!editor.changed && applied?.reviewHotkey == "" && applied?.model == quick.model)
+        precondition(applied?.engineCommand == new.engineCommand)
+        print("Settings tests passed")
+    }
+}

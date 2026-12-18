@@ -1000,10 +1000,13 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "accelerate" },
+    { name = "huggingface-hub" },
     { name = "jiwer" },
+    { name = "mlx" },
     { name = "numpy" },
     { name = "psutil" },
     { name = "soundfile" },
+    { name = "tokenizers" },
     { name = "torch" },
     { name = "torchaudio" },
     { name = "transformers", extra = ["audio", "torch"] },
@@ -1022,7 +1025,9 @@ experiments = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", specifier = "==1.16.0" },
+    { name = "huggingface-hub", specifier = "==2.8.0" },
     { name = "jiwer", specifier = "==4.0.0" },
+    { name = "mlx", specifier = "==0.33.0" },
     { name = "moonshine-voice", marker = "extra == 'experiments'", specifier = "==0.1.6" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pandas", marker = "extra == 'experiments'", specifier = "==3.1.2" },
@@ -1032,6 +1037,7 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'experiments'", specifier = "==26.0.1" },
     { name = "rapidfuzz", marker = "extra == 'experiments'", specifier = "==4.0.1" },
     { name = "soundfile", specifier = "==0.14.0" },
+    { name = "tokenizers", specifier = "==0.23.3" },
     { name = "torch", specifier = "==2.16.0" },
     { name = "torchaudio", specifier = "==2.11.1" },
     { name = "transformers", extras = ["torch", "audio"], specifier = "==5.27.1" },

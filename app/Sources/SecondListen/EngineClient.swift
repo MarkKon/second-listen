@@ -81,6 +81,9 @@ enum Health { case ready, loading(String?), down }
 final class EngineClient {
     var base: String
     /// Optional engine features, read from /api/health.
+    private(set) var runningConfig: EngineConfiguration?
+    private(set) var checkReady = false
+    private(set) var loadError: String?
     var canMerge = false
     var canType = false
     private let session: URLSession
@@ -127,6 +130,9 @@ final class EngineClient {
             let (d, code) = try await call("GET", "/api/health", timeout: 3)
             if code == 200 {
                 let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+                runningConfig = (try? JSONDecoder().decode(Details.self, from: d))?.config
+                checkReady = j?["check_ready"] as? Bool ?? false
+                loadError = j?["error"] as? String
                 canMerge = j?["merge"] as? Bool ?? false
                 canType = j?["typed"] as? Bool ?? false
                 if let ready = j?["ready"] as? Bool, !ready { return .loading(j?["status"] as? String) }
@@ -140,6 +146,14 @@ final class EngineClient {
         } catch {
             return .loading("busy")   // listening but slow: probably loading
         }
+    }
+
+    func stats() async throws -> EngineStats { try await json("GET", "/api/stats") }
+
+    private struct Details: Decodable { let config: EngineConfiguration? }
+
+    func configure(_ desired: EngineConfiguration) async throws -> EngineConfiguration {
+        try await json("POST", "/api/config", body: JSONEncoder().encode(desired))
     }
 
     func start() async throws -> SessionState { try await json("POST", "/api/start", body: Data("{}".utf8)) }

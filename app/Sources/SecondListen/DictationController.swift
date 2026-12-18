@@ -9,7 +9,25 @@ final class DictationController {
     private(set) var phase: Phase = .idle { didSet { onPhaseChange?(); updateFinishKeys() } }
     var onPhaseChange: (() -> Void)?
 
-    var settings: Settings { didSet { applySettings() } }
+    var settings: Settings {
+        didSet {
+            applySettings()
+            recent = Array(recent.prefix(min(20, max(0, settings.recentCount))))
+            if phase != .idle, let state { overlay.render(state) }
+            if phase == .finished {
+                if oldValue.reviewHotkey != settings.reviewHotkey {
+                    reviewKey = nil
+                    finishKeys.removeAll()
+                    updateFinishKeys()
+                }
+                if oldValue.autoHideSeconds != settings.autoHideSeconds {
+                    hideTimer?.invalidate()
+                    lastInteraction = Date()
+                    scheduleAutoHide()
+                }
+            }
+        }
+    }
     let client: EngineClient
     let engine: EngineManager
     let capture: AudioCapture
@@ -34,7 +52,7 @@ final class DictationController {
     private var documentEdited = false
     private final class SyncStatus { var failed = false }
     private var sync = SyncStatus()
-    private(set) var recent: [String] = []
+    private(set) var recent: [ClipboardTranscript] = []
     private var reviewKey: HotKey?
     private var clockTimer: Timer?
     private var hideTimer: Timer?
@@ -42,7 +60,8 @@ final class DictationController {
     private var lastInteraction = Date()
     private var status = "", statusIsError = false
     private var player: AVAudioPlayer?
-    private var lastCopied = ""
+    private var lastCopied: ClipboardTranscript?
+    private var useOriginal = false
 
     init(settings: Settings, client: EngineClient, engine: EngineManager, capture: AudioCapture) {
         self.settings = settings
@@ -130,7 +149,8 @@ final class DictationController {
         sync = SyncStatus()
         acceptWhenSettled = false
         editTask = nil
-        lastCopied = ""
+        lastCopied = nil
+        useOriginal = false
         status = ""; statusIsError = false
         hideTimer?.invalidate()
     }
@@ -173,7 +193,7 @@ final class DictationController {
                 if sid == nil {
                     if !engine.status.isReady {
                         setStatus("Buffering locally · waiting for engine…")
-                        try await Task.sleep(nanoseconds: 300_000_000)
+                        try await Task.sleep(nanoseconds: 100_000_000)
                         continue
                     }
                     let st = try await client.start()
@@ -209,16 +229,16 @@ final class DictationController {
                 if ending && st.done {
                     finish()
                     // Copy immediately. Late checks can add review targets while the panel stays open.
-                    for _ in 0..<80 {
+                    for _ in 0..<200 {
                         guard phase == .finished, sid == id, (state?.checksPending ?? 0) > 0 else { break }
-                        try await Task.sleep(nanoseconds: 250_000_000)
+                        try await Task.sleep(nanoseconds: 100_000_000)
                         guard phase == .finished, sid == id else { return }
                         if let late = try? await client.state(id), phase == .finished, sid == id { apply(late) }
                     }
                     return
                 }
                 if sent == pcm.count && (!ending || stopped) {
-                    try await Task.sleep(nanoseconds: ending ? 120_000_000 : 250_000_000)
+                    try await Task.sleep(nanoseconds: ending ? 30_000_000 : 100_000_000)
                 }
             } catch {
                 guard !Task.isCancelled, phase == .recording || phase == .finishing else { return }
@@ -247,8 +267,9 @@ final class DictationController {
         guard phase == .finishing else { return }
         uploadTask?.cancel()
         pcm.append(capture.drain())
-        let text = overlay.documentText()
-        if !text.isEmpty { copy(text) }
+        let transcript = overlay.clipboardTranscript()
+        let text = transcript.original
+        if !text.isEmpty { copy(transcript) }
         phase = .idle
         overlay.hide()
         recover(pcm, text: text, error: EngineError.bad("Manual recovery"))
@@ -270,7 +291,8 @@ final class DictationController {
         player?.stop()
         appLog("Second Listen: finished session \(sid ?? "-") (\(state?.segments.count ?? 0) phrases\(lost ? ", engine lost it" : ""))")
         phase = .finished
-        let text = overlay.documentText()
+        let transcript = overlay.clipboardTranscript()
+        let text = transcript.original
         if text.isEmpty {
             if lost {
                 phase = .idle
@@ -286,8 +308,8 @@ final class DictationController {
             scheduleHide(after: 1.2)
             return
         }
-        copy(text)
-        let n = text.split(separator: " ").count
+        copy(transcript)
+        let n = transcript.cleaned.split(separator: " ").count
         setStatus("Copied ✓ · \(n) word\(n == 1 ? "" : "s")")
         if lost { setStatus("Session lost · copied partial text · close for recovery", error: true) }
         overlay.setMode(.finished, hotkey: hotkeyDisplay)
@@ -301,11 +323,19 @@ final class DictationController {
         scheduleAutoHide()
     }
 
-    private func copy(_ text: String) {
+    func copyOriginal() {
+        guard phase == .finished else { return }
+        useOriginal = true
+        copy(overlay.clipboardTranscript())
+    }
+
+    private func copy(_ transcript: ClipboardTranscript) {
+        let text = useOriginal ? transcript.original : transcript.cleaned
+        guard !text.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        lastCopied = text
+        lastCopied = transcript
     }
 
     private func apply(_ st: SessionState) {
@@ -358,9 +388,10 @@ final class DictationController {
     }
 
     private func recopyIfChanged() {
-        let text = overlay.documentText()
-        guard !text.isEmpty, text != lastCopied else { return }
-        copy(text)
+        let transcript = overlay.clipboardTranscript()
+        let text = transcript.original
+        guard !text.isEmpty, transcript != lastCopied else { return }
+        copy(transcript)
         setStatus("Copied ✓ (updated)")
     }
 
@@ -430,21 +461,27 @@ final class DictationController {
         reset()
     }
 
-    func copyRecent(_ index: Int) {
+    func clearRecent() { recent.removeAll() }
+
+    func copyRecent(_ index: Int, original: Bool = false) {
         guard recent.indices.contains(index) else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(recent[index], forType: .string)
+        pb.setString(original ? recent[index].original : recent[index].cleaned, forType: .string)
     }
 
     @discardableResult
     func close(verified: Bool) -> Task<Void, Never>? {
         guard phase == .finished else { return nil }
         overlay.flushPendingEdits()
-        let text = overlay.documentText()
+        let transcript = overlay.clipboardTranscript()
+        let text = transcript.original
         if !text.isEmpty {
-            if text != lastCopied || NSPasteboard.general.string(forType: .string) != text && verified { copy(text) }
-            recent.insert(text, at: 0)
+            let expected = useOriginal ? text : transcript.cleaned
+            if transcript != lastCopied || (verified && NSPasteboard.general.string(forType: .string) != expected) {
+                copy(transcript)
+            }
+            recent.insert(transcript, at: 0)
             recent = Array(recent.prefix(min(20, max(0, settings.recentCount))))
         }
         phase = .idle
@@ -582,7 +619,7 @@ final class DictationController {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 if key != "discard", let last = recent.first {
                     copyRecent(0)
-                    appLog("Second Listen TEST: recopy matched=\(NSPasteboard.general.string(forType: .string) == last)")
+                    appLog("Second Listen TEST: recopy matched=\(NSPasteboard.general.string(forType: .string) == last.cleaned)")
                 }
                 appLog("Second Listen TEST: after finish phase=\(phase) panel visible=\(overlay.panel.isVisible) finish keys=\(finishKeys.count)")
                 appLog("Second Listen TEST: clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
@@ -610,7 +647,7 @@ final class DictationController {
             overlay.snapshot(to: snapDir.appendingPathComponent("overlay-edits-\(label.replacingOccurrences(of: " ", with: "-")).png"))
         }
         try? await Task.sleep(nanoseconds: 1_500_000_000)      // the debounced edits go out
-        appLog("Second Listen TEST (\(label)): document=\(overlay.documentText())")
+        appLog("Second Listen TEST (\(label)): document=\(overlay.clipboardTranscript().original)")
         appLog("Second Listen TEST (\(label)): engine text=\(state?.fullText ?? "")")
         appLog("Second Listen TEST (\(label)): clipboard=\(NSPasteboard.general.string(forType: .string) ?? "")")
     }

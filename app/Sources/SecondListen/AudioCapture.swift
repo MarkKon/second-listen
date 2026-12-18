@@ -89,7 +89,7 @@ final class AudioCapture {
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
             throw NSError(domain: "SecondListen", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone input available"])
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buf, _ in
+        input.installTap(onBus: 0, bufferSize: 2048, format: fmt) { [weak self] buf, _ in
             self?.ingest(buf)
         }
         tapInstalled = true

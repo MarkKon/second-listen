@@ -10,17 +10,23 @@ Press **⌥Space**, talk, press **⌥Space** again: the text is on the clipboard
 open "build/Second Listen.app"
 ```
 
-No Xcode needed (Swift Package Manager only). macOS 14 or later. To start it at login, add
-`build/Second Listen.app` under System Settings › General › Login Items.
+No Xcode needed (Swift Package Manager only). macOS 14 or later. For a standard installation,
+move the built app to Applications and keep the project folder in place for the local engine.
+Open Second Listen from Applications or Spotlight to show Settings. Closing Settings removes
+the Dock icon and keeps dictation available from the menu bar. To start quietly at login, add
+the installed app under System Settings › General › Login Items. For a manual background launch,
+use `open "/Applications/Second Listen.app" --args --background` while the app is stopped.
 
 The app is ad-hoc signed, so macOS may ask for microphone access again after each rebuild.
 
 ## Using it
 
 - **Menu bar icon**: waveform = ready, hourglass = engine loading, red = recording, waveform with
-  exclamation mark = engine not reachable. The menu has Start/Stop, Open Sessions Folder, Settings…,
-  Show Engine Log, and Quit. Copy Last Transcript and Copy Recent retrieve closed takes, including
-  typed notes, from memory. The list clears when you quit.
+  exclamation mark = engine not reachable, checkmark bubble = ready to review. The menu shows
+  active model precision and MLX memory. Switch presets or toggle Second Opinion directly there.
+  After stopping, review, verify, save unverified, or discard from the menu. Copy Last Transcript
+  and Copy Recent retrieve closed takes, including typed notes. Clearing recent transcripts only
+  empties the in-memory list. The list also clears when you quit.
 - **⌥Space** starts. Press it again to stop. The global shortcut uses Carbon `RegisterEventHotKey`,
   which needs no Accessibility permission.
 - **Overlay** (top centre, floats over everything, never takes focus by itself): grey text is still
@@ -60,8 +66,11 @@ dictation continues meanwhile.
 ### Finishing: one key
 
 When you stop, the overlay waits until the last phrase has settled (usually under half a second),
-then **copies the text to the clipboard** ("Copied ✓"). Nothing is pasted for you. The clipboard
-always holds the text exactly as shown, typed text included; fixes copy it again. Then press one key:
+then **copies the text to the clipboard** ("Copied ✓"). Nothing is pasted for you. Automatic copies
+and recent copies remove common spoken fillers, short repetitions and some false starts.
+Typed notes, the visible transcript and saved training labels stay unchanged. Fixes copy again.
+Choose **Copy Original** in the menu to use the displayed wording for the rest of this take,
+or **Copy Recent → Copy Original** after closing. Then press one key:
 
 | key | effect |
 |---|---|
@@ -95,8 +104,27 @@ the app stops the engine only if the app started it.
 
 ## Settings
 
-`~/Library/Application Support/Second Listen/settings.json`. You can edit it through Settings… in the
-menu, or by hand; restart the app after editing by hand.
+Open **Settings…** from the waveform menu. **Apply** saves all panes together and **Revert**
+discards unsaved edits. Menu changes take effect immediately.
+
+- **Models & Memory** includes Light (8-bit Nano only), Balanced (8-bit Nano and a 4-bit 2B
+  check) and Max Quality (8-bit Nano and a 6-bit 2B check). These are precision presets.
+  Their memory estimates are approximate. The meter compares live MLX allocations to peak
+  allocations since launch. Cached buffers and process RSS are separate readings and can overlap.
+  When a Nano swap is pending, finish the active take. 2B can switch while you speak.
+- **Transcription** controls how often Nano tries to update the live text, how much prior speech
+  it can use, whether it can revise words and whether to check phrase breaks.
+- **Dictation & Review** records both shortcuts. Click a shortcut, press the combination, then
+  Apply. The × disables the review shortcut. This pane also controls highlights, auto-hide
+  and how many transcripts to keep. Reducing the count removes older in-memory entries immediately.
+- **Advanced** includes the engine connection, Python, project and session paths, custom command
+  and file shortcuts. Relaunch for connection and launch changes so outstanding saves stay with
+  their original engine. Automatic launch uses the configured local port and sessions folder.
+  A custom command supplies its own flags. If an external engine differs, use Apply to sync it.
+  Engines on nondefault ports log to `engine-<port>.log`.
+
+The app stores preferences in `~/Library/Application Support/Second Listen/settings.json`.
+Relaunch after editing that file by hand. Older files get the Balanced defaults.
 
 | key | default | |
 |---|---|---|
@@ -104,7 +132,8 @@ menu, or by hand; restart the app after editing by hand.
 | `engineURL` | `http://127.0.0.1:8766` | |
 | `engineCommand` | `[]` | full command as a list; empty = automatic (see above) |
 | `enginePython`, `projectRoot` | this project | used by the automatic command |
-| `sessionsFolder` | `~/data/second-listen/dictation` | for "Open Sessions Folder" |
+| `sessionsFolder` | `~/data/second-listen/dictation` | automatic engine output and Open Sessions Folder |
+| `model` | Balanced | keys match [the engine configuration](../engine/README.md#live-configuration) |
 | `uncertaintyThreshold` | `1.0` | bits |
 | `maxHighlightsPerPhrase` | `3` | |
 | `reviewHotkey` | `ctrl+option+r` | temporary shortcut on the finished panel, empty string disables |
@@ -163,6 +192,9 @@ and timestamp in the log before removing only your own test sessions. Run alignm
 Xcode using `swiftc Sources/SecondListen/Review.swift Tests/ReviewTests.swift -o /tmp/sl-review && /tmp/sl-review`.
 Test-only environment overrides: `SECOND_LISTEN_ENGINE_URL`, `SECOND_LISTEN_ENGINE_COMMAND`,
 `SECOND_LISTEN_THRESHOLD`.
+
+Settings regression tests from this directory run with
+`swiftc Sources/SecondListen/{Settings,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift Tests/SettingsTests.swift -o /tmp/sl-settings && /tmp/sl-settings`.
 
 ## Source map
 

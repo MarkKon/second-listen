@@ -4,7 +4,9 @@ import Foundation
 /// Unknown keys are ignored, missing keys get defaults, so the file can be edited by hand.
 struct Settings: Codable, Equatable {
     static let defaultRoot = NSHomeDirectory() + "/Documents/Repositories/__tools/second-listen"
-    static let dataRoot = NSHomeDirectory() + "/data/second-listen"
+    static let dataRoot = ProcessInfo.processInfo.environment["SECOND_LISTEN_DATA"].map {
+        ($0 as NSString).expandingTildeInPath
+    } ?? NSHomeDirectory() + "/data/second-listen"
 
     /// e.g. "option+space", "ctrl+shift+d", "cmd+option+f5"
     var hotkey = "option+space"
@@ -23,6 +25,7 @@ struct Settings: Codable, Equatable {
     /// Hide the overlay after this many idle seconds once dictation finished (0 = never).
     var autoHideSeconds = 12.0
 
+    var model = EngineConfiguration()
     var recentCount = 5
     var reviewHotkey = "ctrl+option+r"
 
@@ -31,6 +34,7 @@ struct Settings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Settings()
+        model = (try? c.decode(EngineConfiguration.self, forKey: .model)) ?? d.model
         recentCount = (try? c.decode(Int.self, forKey: .recentCount)) ?? d.recentCount
         reviewHotkey = (try? c.decode(String.self, forKey: .reviewHotkey)) ?? d.reviewHotkey
         hotkey = (try? c.decodeIfPresent(String.self, forKey: .hotkey)) ?? nil ?? d.hotkey
@@ -47,7 +51,9 @@ struct Settings: Codable, Equatable {
     /// The command actually used to start the engine.
     var resolvedEngineCommand: [String] {
         if !engineCommand.isEmpty { return engineCommand }
-        return [enginePython, projectRoot + "/engine/server.py"]
+        var args = [enginePython, projectRoot + "/engine/server.py", "--sessions-folder", sessionsFolder]
+        if let port = URL(string: engineURL)?.port { args += ["--port", String(port)] }
+        return args + model.arguments
     }
 
     static var directory: URL {
@@ -62,20 +68,22 @@ struct Settings: Codable, Equatable {
             return s
         }
         let s = Settings()
-        if !FileManager.default.fileExists(atPath: fileURL.path) { s.save() }
+        if !FileManager.default.fileExists(atPath: fileURL.path) { try? s.save() }
         return s
     }
 
-    func save() {
-        try? FileManager.default.createDirectory(at: Settings.directory, withIntermediateDirectories: true)
+    func save() throws {
+        try FileManager.default.createDirectory(at: Settings.directory, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        if let data = try? enc.encode(self) { try? data.write(to: Settings.fileURL, options: .atomic) }
+        try enc.encode(self).write(to: Settings.fileURL, options: .atomic)
     }
 }
 
 /// Splits a command line into words, honouring "double" and 'single' quotes.
-func splitCommandLine(_ s: String) -> [String] {
+func splitCommandLine(_ s: String) -> [String] { parseCommand(s) ?? [] }
+
+func parseCommand(_ s: String) -> [String]? {
     var out: [String] = [], cur = "", quote: Character? = nil, has = false
     for ch in s {
         if let q = quote {
@@ -86,12 +94,16 @@ func splitCommandLine(_ s: String) -> [String] {
             if has || !cur.isEmpty { out.append(cur); cur = ""; has = false }
         } else { cur.append(ch) }
     }
+    guard quote == nil else { return nil }
     if has || !cur.isEmpty { out.append(cur) }
     return out
 }
 
 func joinCommandLine(_ a: [String]) -> String {
-    a.map { $0.contains(where: { $0.isWhitespace }) ? "\"\($0)\"" : $0 }.joined(separator: " ")
+    a.map { word in
+        if !word.isEmpty && !word.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" }) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }.joined(separator: " ")
 }
 
 /// Logs to the unified log and to ~/Library/Application Support/Second Listen/app.log (trimmed at 1 MB).
@@ -105,5 +117,12 @@ func appLog(_ s: String) {
         fh.seekToEndOfFile(); fh.write(line); try? fh.close()
     } else {
         try? line.write(to: url)
+    }
+}
+
+extension Settings {
+    func launchChanged(from other: Settings) -> Bool {
+        engineURL != other.engineURL || enginePython != other.enginePython ||
+        projectRoot != other.projectRoot || sessionsFolder != other.sessionsFolder || engineCommand != other.engineCommand
     }
 }
