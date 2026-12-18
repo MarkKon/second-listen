@@ -29,6 +29,7 @@ enum ModelPreset: String, CaseIterable {
 }
 
 struct EngineConfiguration: Codable, Equatable {
+    var version: String?
     var nanoBits = 8
     var check = true
     var checkBits = 4
@@ -39,7 +40,7 @@ struct EngineConfiguration: Codable, Equatable {
     var cache = 128
 
     enum CodingKeys: String, CodingKey {
-        case nanoBits = "nano_bits", check, checkBits = "check_bits", context = "context_s"
+        case version, nanoBits = "nano_bits", check, checkBits = "check_bits", context = "context_s"
         case revise, join, refresh = "redecode_ms", cache = "cache_limit_mb"
     }
 
@@ -64,6 +65,7 @@ struct EngineConfiguration: Codable, Equatable {
     var arguments: [String] {
         var a = ["--nano-bits", String(nanoBits), "--check-bits", String(checkBits),
                  "--context-s", String(context), "--redecode-ms", String(refresh), "--cache-limit-mb", String(cache)]
+        if let version { a += ["--version", version] }
         if !check { a.append("--no-check") }
         if !join { a.append("--no-join") }
         if !revise { a.append("--no-revise") }

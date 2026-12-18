@@ -780,13 +780,17 @@ def _log_sigmoid_np(x: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- Public Asr wrapper
 class MlxAsr:
     """Drop-in MLX replacement for server.Asr, with optional quantization and exact prefix verification."""
-    def __init__(self, mid: str, yield_fn=None, should_yield=None, bits: int | None = 8,
+    def __init__(self, mid: str | Path, yield_fn=None, should_yield=None, bits: int | None = 8,
                  group_size: int = 64, quantize_embed: bool = True):
         self.mid = mid
         self.bits = bits
         self.yield_fn = yield_fn
         self.should_yield = should_yield
-        snap = Path(snapshot_download(mid, local_files_only=True))
+        bundled = Path(__file__).parent / 'weights' / Path(mid).name
+        if isinstance(mid, Path):
+            snap = mid
+        else:
+            snap = bundled if bundled.is_dir() else Path(snapshot_download(mid, local_files_only=True))
         cfg = json.loads((snap / 'config.json').read_text())
         self.cfg = cfg
         self.mel = MelExtractor()

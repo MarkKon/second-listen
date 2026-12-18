@@ -30,6 +30,9 @@ struct Settings: Codable, Equatable {
     /// Hide the overlay after this many idle seconds once dictation finished (0 = never).
     var autoHideSeconds = 12.0
 
+    var autoPaste = false
+    var microphone = ""
+    var vocabulary = ""
     var model = EngineConfiguration()
     var recentCount = 5
     var reviewHotkey = "ctrl+option+r"
@@ -39,6 +42,9 @@ struct Settings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Settings()
+        autoPaste = (try? c.decode(Bool.self, forKey: .autoPaste)) ?? false
+        microphone = (try? c.decode(String.self, forKey: .microphone)) ?? ""
+        vocabulary = (try? c.decode(String.self, forKey: .vocabulary)) ?? ""
         model = (try? c.decode(EngineConfiguration.self, forKey: .model)) ?? d.model
         recentCount = (try? c.decode(Int.self, forKey: .recentCount)) ?? d.recentCount
         reviewHotkey = (try? c.decode(String.self, forKey: .reviewHotkey)) ?? d.reviewHotkey
@@ -56,9 +62,19 @@ struct Settings: Codable, Equatable {
     /// The command actually used to start the engine.
     var resolvedEngineCommand: [String] {
         if !engineCommand.isEmpty { return engineCommand }
-        var args = [enginePython, projectRoot + "/engine/server.py", "--sessions-folder", sessionsFolder]
+        var args = [enginePython, projectRoot + "/engine/server.py"]
+        if let root = Self.runtime {
+            args = [root + "/python/bin/python3.12", "-IB", root + "/engine/server.py"]
+        }
+        args += ["--sessions-folder", sessionsFolder]
         if let port = URL(string: engineURL)?.port { args += ["--port", String(port)] }
         return args + model.arguments
+    }
+
+    static var runtime: String? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("Runtime"),
+              FileManager.default.fileExists(atPath: url.appendingPathComponent("engine/server.py").path) else { return nil }
+        return url.path
     }
 
     static var directory: URL {

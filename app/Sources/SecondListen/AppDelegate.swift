@@ -164,6 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
             edit.addItem(withTitle: name, action: NSSelectorFromString(action), keyEquivalent: key)
         }
+        edit.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+            .keyEquivalentModifierMask = [.command, .shift]
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -203,6 +205,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let spec = hotKey?.spec { toggle.title += "    \(spec.display)" }
         toggle.isEnabled = controller.phase != .finishing
         menu.addItem(toggle)
+        if controller.phase == .recording || controller.phase == .finishing {
+            menu.addItem(item("Cancel Dictation    Esc", #selector(cancelTake), "xmark.circle"))
+        }
+        if controller.phase == .finished, let name = controller.pasteDestination {
+            menu.addItem(item("Paste into " + name, #selector(pasteTake), "doc.on.clipboard"))
+        }
+        let paste = item("Auto-Paste on Stop", #selector(togglePaste), "clipboard")
+        paste.state = settings.autoPaste ? .on : .off
+        menu.addItem(paste)
         if controller.phase == .finishing {
             menu.addItem(item("Keep in Recovery and Close", #selector(keepForRecovery), "lifepreserver"))
         }
@@ -261,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item("Review Engine Settings…", #selector(openModels), "exclamationmark.triangle"))
         }
         menu.addItem(.separator())
+        menu.addItem(item("History & Statistics…", #selector(openHistory), "clock.arrow.circlepath"))
         menu.addItem(item("Open Sessions Folder", #selector(openSessions), "folder"))
         if FileManager.default.fileExists(atPath: Recovery.directory.path) {
             menu.addItem(item("Open Recovery Folder", #selector(openRecovery), "lifepreserver"))
@@ -281,11 +293,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func review() { if controller.phase == .finished { controller.overlay.review() } }
     @objc private func closeUnverified() { controller.close(verified: false) }
     @objc private func clearRecent() { controller.clearRecent() }
+    @objc private func openHistory() { openSettings(); settingsWindow?.editor.pane = .history }
     @objc private func openModels() { openSettings(); settingsWindow?.editor.pane = .models }
     @objc private func selectPreset(_ sender: NSMenuItem) {
         var new = settings
         new.model.select(ModelPreset.allCases[sender.tag])
         applyQuickSetting(new)
+    }
+
+    @objc private func cancelTake() { controller.escape() }
+    @objc private func pasteTake() { controller.paste(manual: true) }
+    @objc private func togglePaste() {
+        var new = settings
+        new.autoPaste.toggle()
+        if let error = apply(new) {
+            openSettings()
+            settingsWindow?.editor.error = error
+        } else { settingsWindow?.editor.sync(new) }
     }
 
     @objc private func toggleCheck() {
@@ -355,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if new.launchChanged(from: settings) {
             guard let exe = new.resolvedEngineCommand.first, exe.hasPrefix("/"),
                   FileManager.default.isExecutableFile(atPath: exe) else { return "Choose an executable with an absolute path." }
-            if new.engineCommand.isEmpty && !FileManager.default.fileExists(atPath: new.projectRoot + "/engine/server.py") {
+            if Settings.runtime == nil && new.engineCommand.isEmpty && !FileManager.default.fileExists(atPath: new.projectRoot + "/engine/server.py") {
                 return "Choose the project folder containing engine/server.py."
             }
         }
@@ -374,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 controller.overlay.updateFooter(hotkey: replacement.spec.display)
             }
         } catch { return error.localizedDescription }
+        if new.autoPaste && !old.autoPaste { DictationController.requestPasteAccess() }
         settings = new
         // Never redirect outstanding audio, edits, or saves to a different server.
         engine.settings.model = new.model

@@ -39,6 +39,7 @@ final class DictationController {
     var testQuitWhenDone = false
     var testFinishKey: String?
     var testEditDuring: String?
+    private var escapeKey: HotKey?
     private var finishKeys: [HotKey] = []
     private var acceptWhenSettled = false
     private var editTask: Task<Void, Never>?
@@ -61,6 +62,7 @@ final class DictationController {
     private var status = "", statusIsError = false
     private var player: AVAudioPlayer?
     private var lastCopied: ClipboardTranscript?
+    private var destination: NSRunningApplication?
     private var useOriginal = false
 
     init(settings: Settings, client: EngineClient, engine: EngineManager, capture: AudioCapture) {
@@ -82,7 +84,7 @@ final class DictationController {
             self?.lastInteraction = Date()
             if self?.phase == .finished { self?.recopyIfChanged() }
         }
-        overlay.onReplay = { [weak self] seg in self?.replay(seg) }
+        overlay.onReplay = { [weak self] seg, word in self?.replay(seg, word: word) }
         overlay.onKey = { [weak self] e in self?.handleKey(e) ?? false }
         overlay.onInteraction = { [weak self] in self?.lastInteraction = Date() }
         overlay.onButton = { [weak self] id in self?.close(verified: id == "verify") }
@@ -91,6 +93,7 @@ final class DictationController {
     }
 
     private func applySettings() {
+        overlay.vocabulary = settings.vocabulary
         overlay.threshold = settings.uncertaintyThreshold
         overlay.maxHighlights = settings.maxHighlightsPerPhrase
     }
@@ -111,6 +114,8 @@ final class DictationController {
     func start() {
         guard phase == .idle else { return }
         reset()
+        destination = NSWorkspace.shared.frontmostApplication
+        capture.microphone = settings.microphone
         overlay.render(nil)
         overlay.setPlaceholder("Listening…")
         overlay.show()
@@ -196,8 +201,12 @@ final class DictationController {
                         try await Task.sleep(nanoseconds: 100_000_000)
                         continue
                     }
-                    let st = try await client.start()
-                    guard !Task.isCancelled else { return }
+                    // Let start return an ID even if Escape arrives during the request.
+                    let st = try await Task { [client] in try await client.start() }.value
+                    guard !Task.isCancelled else {
+                        Task { [client] in await client.cancel(st.id) }
+                        return
+                    }
                     sid = st.id
                     apply(st)
                     overlay.sendInitialNote()
@@ -206,6 +215,7 @@ final class DictationController {
                 let st: SessionState
                 if probe {
                     st = try await client.state(id)
+                    guard !Task.isCancelled else { return }
                     sent = Int((st.seconds * 16000).rounded()) * 2
                     guard sent >= 0, sent <= pcm.count else { throw EngineError.bad("Unexpected audio length") }
                     stopped = st.stopped
@@ -311,6 +321,7 @@ final class DictationController {
         copy(transcript)
         let n = transcript.cleaned.split(separator: " ").count
         setStatus("Copied ✓ · \(n) word\(n == 1 ? "" : "s")")
+        if settings.autoPaste && !lost && !capture.isTest { paste(manual: false) }
         if lost { setStatus("Session lost · copied partial text · close for recovery", error: true) }
         overlay.setMode(.finished, hotkey: hotkeyDisplay)
         runTestHooksAfterFinish()
@@ -321,6 +332,65 @@ final class DictationController {
         updateFinishKeys()
         lastInteraction = Date()
         scheduleAutoHide()
+    }
+
+    var pasteDestination: String? {
+        guard !capture.isTest, let destination, destination != .current, !destination.isTerminated else { return nil }
+        return destination.localizedName
+    }
+
+    // Explicit paste can return to the named app. Automatic paste never switches apps.
+    func paste(manual: Bool) {
+        guard phase == .finished, !capture.isTest else { return }
+        let transcript = overlay.clipboardTranscript()
+        let text = useOriginal ? transcript.original : transcript.cleaned
+        guard !text.isEmpty else { return }
+        if manual { copy(transcript) }
+        guard let app = destination, pasteDestination != nil else {
+            setStatus("Copied · original app unavailable")
+            return
+        }
+        guard AXIsProcessTrusted() else {
+            setStatus("Copied · allow Accessibility to paste")
+            if manual { Self.requestPasteAccess() }
+            return
+        }
+        guard manual || (app.isActive && !overlay.panel.isKeyWindow) else {
+            setStatus("Copied · focus changed")
+            return
+        }
+        if manual { app.activate() }
+        let revision = NSPasteboard.general.changeCount
+        let currentTake = sync
+        Task { @MainActor in
+            // Let the menu close and the shortcut modifiers come up before sending ⌘V.
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard sync === currentTake, destination == app else { return }
+                if app.isActive && !overlay.panel.isKeyWindow &&
+                    NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty { break }
+                if !manual && !app.isActive { break }
+            }
+            guard app.isActive, !app.isTerminated, !overlay.panel.isKeyWindow,
+                  NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  NSPasteboard.general.changeCount == revision,
+                  NSPasteboard.general.string(forType: .string) == text,
+                  let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else {
+                if phase == .finished { setStatus("Paste skipped · check focus and clipboard") }
+                return
+            }
+            for event in [down, up] {
+                event.flags = .maskCommand
+                event.postToPid(app.processIdentifier)
+            }
+            if phase == .finished { setStatus("Paste sent to " + (app.localizedName ?? "app")) }
+        }
+    }
+
+    static func requestPasteAccess() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
     func copyOriginal() {
@@ -395,11 +465,11 @@ final class DictationController {
         setStatus("Copied ✓ (updated)")
     }
 
-    private func replay(_ seg: Int) {
+    private func replay(_ seg: Int, word: Int?) {
         guard let sid else { return }
         Task { @MainActor in
             do {
-                let wav = try await client.segmentAudio(sid, seg)
+                let wav = try await client.segmentAudio(sid, seg, word: word)
                 guard self.sid == sid, phase != .idle else { return }
                 player?.stop()
                 player = try AVAudioPlayer(data: wav)
@@ -422,17 +492,38 @@ final class DictationController {
             return true
         }
         if e.keyCode == 53 {                                 // Esc
-            if phase == .finished { close(verified: false) } else { overlay.giveBackFocus() }
+            escape()
             return true
         }
         if phase == .finished && isEnter && flags.contains(.command) { close(verified: true); return true }
         return false
     }
 
-    /// While the overlay shows a finished dictation, Esc and ⌘↩ work without clicking it first:
-    /// they are registered as global hotkeys only for that time (Carbon, no Accessibility) and
-    /// unregistered when the overlay closes, so they never take those keys from other apps.
+    func escape() {
+        switch phase {
+        case .idle: return
+        case .finished: close(verified: false)
+        case .recording, .finishing:
+            if phase == .recording { capture.endTake() }
+            clockTimer?.invalidate()
+            uploadTask?.cancel()
+            _ = capture.drain()
+            if let sid { Task { [client] in await client.cancel(sid) } }
+            phase = .idle
+            player?.stop()
+            overlay.hide()
+            overlay.render(nil)
+            reset()
+        }
+    }
+
+    // Escape follows the whole take. Verification shortcuts only belong to review.
     private func updateFinishKeys() {
+        if phase == .idle { escapeKey = nil }
+        else if escapeKey == nil {
+            do { escapeKey = try HotKey("escape") { [weak self] in self?.escape() } }
+            catch { appLog("Second Listen: Escape unavailable: \(error.localizedDescription)") }
+        }
         let want = phase == .finished && overlay.isVisible
         if !want { reviewKey = nil }
         if want && finishKeys.isEmpty {
@@ -441,8 +532,8 @@ final class DictationController {
                 catch { appLog("Second Listen: review shortcut: \(error.localizedDescription)") }
             }
             overlay.reviewShortcut = reviewKey?.spec.display ?? "Click to"
-            for (spec, verified) in [("escape", false), ("cmd+return", true), ("cmd+keypadenter", true)] {
-                do { finishKeys.append(try HotKey(spec) { [weak self] in self?.close(verified: verified) }) }
+            for spec in ["cmd+return", "cmd+keypadenter"] {
+                do { finishKeys.append(try HotKey(spec) { [weak self] in self?.close(verified: true) }) }
                 catch { appLog("Second Listen: could not register \(spec): \(error.localizedDescription)") }
             }
         } else if !want && !finishKeys.isEmpty {
@@ -594,6 +685,7 @@ final class DictationController {
 
     /// Before quitting: stop a running take and save anything unsaved (unverified).
     func prepareForQuit() async {
+        destination = nil
         if phase == .recording { stop() }
         for _ in 0..<50 where phase == .finishing { try? await Task.sleep(nanoseconds: 100_000_000) }
         if phase == .finishing { keepForRecovery() }

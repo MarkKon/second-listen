@@ -10,6 +10,8 @@ final class AudioCapture {
     enum Source { case mic, file(URL) }
 
     let source: Source
+    var microphone = ""
+    private var selected = ""
     var onLevel: ((Float) -> Void)?          // RMS 0…1, on main
     var onSourceEnded: (() -> Void)?         // test file finished, on main
 
@@ -48,6 +50,11 @@ final class AudioCapture {
         switch source {
         case .mic:
             do {
+                if selected != microphone || !microphone.isEmpty {
+                    if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+                    try Inputs.select(microphone, on: engine)
+                    selected = microphone
+                }
                 try installTapIfNeeded()
                 if !engine.isRunning {
                     engine.prepare()

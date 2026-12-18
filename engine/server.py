@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path: sys.path.insert(0, str(HERE))
 from mlx_asr import MlxAsr as Asr
 DATA_ROOT = Path(os.environ.get('SECOND_LISTEN_DATA', '~/data/second-listen')).expanduser()   # private data, never in git
+VERSIONS = DATA_ROOT / 'models'
 OUT = DATA_ROOT / 'dictation'
 TEST_AUDIO = DATA_ROOT / 'test'                 # local test audio for the page's test hook only
 
@@ -96,9 +97,12 @@ class Models:
         self.error = None
 
     @staticmethod
-    def warmed(bits, check=False):
+    def warmed(bits, check=False, version='base'):
         options = dict(yield_fn=GPU.yield_, should_yield=lambda: GPU.nano_waiting > 0) if check else {}
-        model = Asr(CHECK_ID if check else NANO_ID, bits=None if bits == 16 else bits,
+        source = CHECK_ID if check else NANO_ID
+        if not check and version != 'base':
+            source = version_path(version)
+        model = Asr(source, bits=None if bits == 16 else bits,
                     quantize_embed=bits != 16, **options)
         dummy = (np.random.default_rng(0).standard_normal(SR) * 1e-3).astype(np.float32)
         with GPU.low() if check else GPU.nano():
@@ -110,7 +114,14 @@ class Models:
         with CONFIG_LOCK:
             try:
                 mx.set_cache_limit(ARGS.cache_limit_mb * 2**20)
-                self.nano = self.warmed(ARGS.nano_bits)
+                try:
+                    self.nano = self.warmed(ARGS.nano_bits, version=ARGS.version)
+                except Exception:
+                    if ARGS.version == 'base':
+                        raise
+                    log.exception('Could not load %s, restoring original Nano', ARGS.version)
+                    ARGS.version = 'base'
+                    self.nano = self.warmed(ARGS.nano_bits)
                 self.ready.set()
                 log.info('Nano ready (%s-bit MLX)', ARGS.nano_bits)
                 if ARGS.check:
@@ -130,7 +141,7 @@ class Models:
             if not self.ready.is_set():
                 raise Conflict('Nano is still starting')
             new = validated(ARGS, changes)
-            nano_changed = new.nano_bits != ARGS.nano_bits
+            nano_changed = (new.nano_bits, new.version) != (ARGS.nano_bits, ARGS.version)
             check_changed = new.check and (self.check is None or new.check_bits != ARGS.check_bits)
             disabling = not new.check and self.check is not None
             if nano_changed:
@@ -138,7 +149,7 @@ class Models:
                     require_idle()
             # Warm replacements before publishing anything. Live Nano keeps running
             # while the optional model loads. A new take may start during warm-up.
-            nano = self.warmed(new.nano_bits) if nano_changed else self.nano
+            nano = self.warmed(new.nano_bits, version=new.version) if nano_changed else self.nano
             check = self.warmed(new.check_bits, check=True) if check_changed else self.check
             with SESSIONS_LOCK:
                 if nano_changed:
@@ -165,16 +176,29 @@ FLAGS = ('check', 'revise', 'join')
 BITS = ('nano_bits', 'check_bits')
 
 
+def version_path(name):
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', name):
+        raise ValueError('invalid Nano version')
+    path = VERSIONS / name
+    if not path.is_dir() or path.resolve().parent != VERSIONS.resolve():
+        raise ValueError('missing Nano version')
+    return path
+
+
 def configuration():
     args = ARGS
-    return {k: getattr(args, k) for k in (*RANGES, *FLAGS, *BITS)}
+    return {k: getattr(args, k) for k in (*RANGES, *FLAGS, *BITS, 'version')}
 
 
 def validated(args, changes):
     if not isinstance(changes, dict):
         raise ValueError('expected a JSON object')
     for k, v in changes.items():
-        if k in FLAGS:
+        if k == 'version':
+            if v != 'base':
+                version_path(v)
+            valid = True
+        elif k in FLAGS:
             valid = type(v) is bool
         elif k in BITS:
             valid = type(v) is int and v in (4, 6, 8, 16)
@@ -328,6 +352,7 @@ class Session:
         self.final_ms = []            # time to decode a settling phrase (with its context)
         self.checks_pending = 0
         self.used_check = False
+        self.version = ARGS.version
         self.nano_bits = ARGS.nano_bits
         self.joins = 0
         self.typed = {}               # after_segment id (None: at the start) -> {after_segment, text, at}
@@ -388,6 +413,7 @@ class Session:
                 s['edits'].append(dict(kind='edit', at=self._now(), recording_second=round(len(self.audio) / SR, 2),
                                        before=s['text'], after=text))
             self.edit_t[seg_id] = now
+            s.setdefault('model_unc', s['unc'])
             s['text'] = text; s['unc'] = None      # scores belong to the model's text, not the fix; check refers to model_text
 
     def merge(self, ids, text):
@@ -399,7 +425,7 @@ class Session:
             segs = [self._settled(i) for i in ids]
             pos = [self.segments.index(g) for g in segs]
             if pos != list(range(pos[0], pos[0] + len(pos))): raise ValueError('segments must be contiguous and in order')
-            keep = ('id', 'start', 'end', 'text', 'model_text', 'unc', 'check', 'rev', 'edits')
+            keep = ('id', 'start', 'end', 'text', 'model_text', 'unc', 'model_unc', 'check', 'rev', 'edits')
             rec = dict(kind='merge', at=self._now(), recording_second=round(len(self.audio) / SR, 2),
                        segments=[{k: g.get(k) for k in keep} for g in segs], before=' '.join(g['text'] for g in segs), after=text)
             first = segs[0]
@@ -429,11 +455,21 @@ class Session:
         order = {None: -1} | {s['id']: k for k, s in enumerate(self.segments)}
         return sorted(self.typed.values(), key=lambda t: order.get(t['after_segment'], 1e9))
 
-    def segment_wav(self, seg_id):
+    def segment_wav(self, seg_id, word=None):
         with self.lock:
             g = next((x for x in self.segments if x['id'] == seg_id), None)
             if g is None: raise KeyError(f'no segment {seg_id}')
             a = self.audio.view()[int(g['start'] * SR):int(g['end'] * SR)].copy()
+            text = g['text']
+        if word is not None and 0 <= word < len(text.split()) and len(a) <= 35 * SR:
+            # Align only on demand. A revised phrase may differ from standalone decoding.
+            decoded, _, times = self._nano(a, scores=False, times=True)
+            match = next((j + word - i for i, j, n in difflib.SequenceMatcher(
+                None, text.split(), decoded.split(), autojunk=False).get_matching_blocks()
+                if i <= word < i + n), None)
+            if times and match is not None and times[match]:
+                start, end = times[match]
+                a = a[max(0, int((start - .12) * SR)):int((end + .12) * SR)]
         b = io.BytesIO(); sf.write(b, a, SR, format='WAV', subtype='PCM_16'); return b.getvalue()
 
     def save(self, verified):
@@ -446,7 +482,7 @@ class Session:
         sf.write(d / 'audio.wav', (np.clip(audio, -1, 1) * 32767).astype(np.int16), SR, subtype='PCM_16')
         for s in segs: s['status'] = 'gold' if verified else ('corrected' if s['edits'] else 'unreviewed')
         meta = dict(session=self.id, saved_at=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-                    model=NANO_ID, nano_bits=self.nano_bits, check_model=CHECK_ID if self.used_check else None, mode='verbatim', audio='audio.wav',
+                    model=NANO_ID, version=self.version, nano_bits=self.nano_bits, check_model=CHECK_ID if self.used_check else None, mode='verbatim', audio='audio.wav',
                     duration=round(len(audio) / SR, 2), verified=verified, split='eval', segments=segs, typed=typed,
                     note='status: gold = user confirmed whole session; corrected = user edited this segment; '
                          'unreviewed = model text only. Segment times are seconds into audio.wav. '
@@ -837,8 +873,8 @@ class H(BaseHTTPRequestHandler):
         if p.startswith('/api/state/'): return self.send(self.session(p.split('/')[3]).state())
         if p.startswith('/api/segment/'):           # /api/segment/<sid>/<seg> -> wav of that segment
             parts = p.split('/')
-            if len(parts) != 5: raise LookupError('use /api/segment/<sid>/<segId>')
-            return self.send(self.session(parts[3]).segment_wav(int(parts[4])), 'audio/wav')
+            if len(parts) not in (5, 6): raise LookupError('use /api/segment/<sid>/<segId>')
+            return self.send(self.session(parts[3]).segment_wav(int(parts[4]), int(parts[5]) if len(parts) == 6 else None), 'audio/wav')
         if p.startswith('/test/'):                  # local test audio only
             f = (TEST_AUDIO / p[6:]).resolve()
             if f.parent == TEST_AUDIO.resolve() and f.is_file(): return self.send(f.read_bytes(), 'audio/wav')
@@ -859,6 +895,11 @@ class H(BaseHTTPRequestHandler):
         parts = p.split('/')
         if len(parts) < 4 or parts[1] != 'api': return self.send({'error': 'not found'}, code=404)
         s = self.session(parts[3])
+        if p.startswith('/api/cancel/'):
+            self.body()
+            with SESSIONS_LOCK:
+                SESSIONS.pop(s.id, None)
+            return self.send(dict(cancelled=True))
         if p.startswith('/api/audio/'):
             b = self.body()
             s.add(np.frombuffer(b[:len(b) // 2 * 2], '<i2').astype(np.float32) / 32768); return self.send(s.state())
@@ -886,6 +927,7 @@ def main():
     ap.add_argument('--port', type=int, default=8766)
     ap.add_argument('--host', default='127.0.0.1')
     ap.add_argument('--no-check', dest='check', action='store_false', help='no 2B second opinion (saves ~1.2 GB)')
+    ap.add_argument('--version', default='base')
     ap.add_argument('--nano-bits', type=int, default=8, choices=(4, 6, 8, 16), help='Nano quantization bits (default 8; 16 = bf16)')
     ap.add_argument('--check-bits', type=int, default=4, choices=(4, 6, 8, 16), help='2B check quantization bits (default 4; 16 = bf16)')
     ap.add_argument('--cache-limit-mb', type=int, default=128, help='MLX Metal buffer cache limit in MB (default 128)')
@@ -898,7 +940,9 @@ def main():
     ap.add_argument('--sessions-folder', type=Path, default=OUT)
     ARGS = ap.parse_args()
     OUT = ARGS.sessions_folder.expanduser()
-    try: validated(ARGS, configuration())
+    # Missing or damaged personal weights must not prevent startup. load() validates
+    # their path and falls back to the original weights before accepting dictation.
+    try: validated(ARGS, configuration() | {'version': 'base'})
     except ValueError as e: ap.error(str(e))
     logging.basicConfig(level=logging.DEBUG if os.environ.get('ENGINE_DEBUG') else logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stderr)
     logging.getLogger('httpx').setLevel(logging.WARNING)

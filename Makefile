@@ -1,6 +1,8 @@
-.PHONY: help setup models build run test integration icon
+.PHONY: update standalone help setup models build run test integration icon
 
 help:
+	@echo "make update       Rebuild, install in /Applications and restart quietly"
+	@echo "make standalone   Bundle Python, engine and both cached models"
 	@echo "make setup        Install locked runtime dependencies"
 	@echo "make models       Download Nano and 2B to the Hugging Face cache"
 	@echo "make build        Build and sign the macOS app"
@@ -19,6 +21,13 @@ models: setup
 build:
 	./app/build.sh
 
+update: setup build
+	@if test -d "/Applications/Second Listen.app/Contents/Resources/Runtime"; then \
+		./app/standalone.sh && swift app/update.swift "app/build/standalone/Second Listen.app"; \
+	else \
+		swift app/update.swift "app/build/Second Listen.app"; \
+	fi
+
 run: setup build
 	open "app/build/Second Listen.app"
 
@@ -33,3 +42,6 @@ icon:
 	mkdir -p app/build/SecondListen.iconset
 	swift app/Resources/Icon.swift app/build/SecondListen.iconset
 	cp app/build/SecondListen.iconset/icon_128x128.png icon.png
+
+standalone: setup build
+	./app/standalone.sh

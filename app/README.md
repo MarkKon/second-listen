@@ -15,6 +15,7 @@ open "build/Second Listen.app"
 
 No Xcode needed (Swift Package Manager only). macOS 14 or later. For a standard installation,
 move the built app to Applications and keep the project folder in place for the local engine.
+Alternatively, use [the standalone build](../README.md#first-run) to run without the checkout.
 Open Second Listen from Applications or Spotlight to show Settings. Closing Settings removes
 the Dock icon and keeps dictation available from the menu bar. To start quietly at login, add
 the installed app under System Settings › General › Login Items. For a manual background launch,
@@ -32,6 +33,10 @@ The app is ad-hoc signed, so macOS may ask for microphone access again after eac
   empties the in-memory list. The list also clears when you quit.
 - **⌥Space** starts. Press it again to stop. The global shortcut uses Carbon `RegisterEventHotKey`,
   which needs no Accessibility permission.
+- **Esc while recording or finishing** immediately cancels the take, releases the mic
+  and hides the panel. Nothing is copied, pasted, saved or added to Recent. Use
+  **Cancel Dictation** in the menu if another app owns Escape. Once the transcript
+  is ready, Esc keeps the existing save-unverified behavior.
 - **Overlay** (top centre, floats over everything, never takes focus by itself): grey text is still
   changing, normal text is settled.
   - yellow background: the model was unsure (≥ 1 bit, at most 3 words per phrase; hover for bits)
@@ -62,14 +67,18 @@ dictation continues meanwhile.
   caret. This uses the ordinary edit path and history. The app aligns words locally and offers
   substitutions and insertions only where the engine flags disagreement. For a deletion or an
   unclear match, use normal editing. No automatic changes are made.
+- **Option-click** a settled word to hear it with a short margin. If alignment fails,
+  the engine returns the full phrase. Ordinary clicks still position the caret.
 - **⌥R** replays the phrase under the cursor. Late second opinions can add underlines for up
   to 20 seconds while the panel stays open. Copying never waits for them.
-- **Return** does nothing in the text. There is no undo (⌘Z), because the engine also edits the text.
+- **⌘Z** and **⇧⌘Z** undo and redo your edits independently of live model updates.
+  A merge starts a new edit history for those phrases. Undo restores the previous
+  wording in the combined audio span. **Return** does nothing in the text.
 
 ### Finishing: one key
 
 When you stop, the overlay waits until the last phrase has settled (usually under half a second),
-then **copies the text to the clipboard** ("Copied ✓"). Nothing is pasted for you. Automatic copies
+then **copies the text to the clipboard** ("Copied ✓"). Automatic paste is off by default. Automatic copies
 and recent copies remove common spoken fillers, short repetitions and some false starts.
 Typed notes, the visible transcript and saved training labels stay unchanged. Fixes copy again.
 Choose **Copy Original** in the menu to use the displayed wording for the rest of this take,
@@ -81,7 +90,7 @@ or **Copy Recent → Copy Original** after closing. Then press one key:
 | **esc** | save unverified, copy, close |
 | **⌘⌫** in the focused editor, or **Discard Without Saving** in the menu | close without saving, recovery or a recent entry |
 
-Discard is only available after stopping. The clipboard still contains the already copied text.
+Discard Without Saving is for completed takes. The clipboard still contains the already copied text.
 The app skips `/api/save` entirely. The unsaved audio and edits stay in engine memory until eviction
 or engine shutdown. No ground-truth directory is created. Closing immediately releases panel focus.
 
@@ -90,6 +99,40 @@ registered as global shortcuts along with the review shortcut (Carbon, no Access
 so other apps get those keys back. Pressing ⌥Space twice quickly stops and accepts in one go. The
 overlay also closes itself, like esc, after 12 s without interaction (not while the mouse is over it
 or while you are typing in it). The next ⌥Space starts a new dictation.
+
+## History and preferences
+
+Open **History & Statistics** from the menu to search saved sessions, copy the original
+text including typed notes, or reveal the session folder. Refresh after new saves.
+The view reads local files without building a separate index. Clearing Recent leaves
+saved sessions intact. Verified minutes reflect whole recordings including pauses.
+Word error rate compares model output with verified wording per phrase, ignoring case,
+punctuation and typed notes. This estimate includes stylistic changes and can miss
+unnoticed mistakes. It differs from the offline replay benchmark.
+
+In **Settings → Dictation & Review**, choose a microphone or follow the system default.
+The meter shows the live input level. Enable **Auto-Paste on Stop** from the waveform
+menu or Settings and grant macOS Accessibility access when prompted. To review first,
+leave it off and choose **Paste into [app]** from the menu after editing. This returns
+to the app that was frontmost at the start of dictation and sends ⌘V. Each manual
+paste inserts again, so it can duplicate text already pasted.
+
+Automatic paste sends ⌘V once on stop if the
+original app is still active, the editor is unfocused and Accessibility is enabled.
+It targets the current selection in that app, which may have changed. Later edits
+update the clipboard only.
+
+Enter dictionary suggestions one per line, e.g. `low rah = LoRA`. The first matching
+rule wins for overlapping spans. Teal underlines identify case-insensitive matches
+in settled speech. **Tab** visits suggestions and **⌥↩** accepts one as a normal edit.
+The dictionary never silently rewrites a transcript or changes decoding.
+
+Under **Models & Memory**, open the versions folder and add a uniquely named folder
+for each merged Nano checkpoint. Include `model.safetensors`, `config.json`,
+`tokenizer.json` and `alignment_tokenizer/tokenizer.json`. Use letters, digits,
+underscores, dots and hyphens, beginning with a letter or digit. Select a version
+and Apply, or select **Original Nano** to roll back. Switches wait for idle and warm
+the replacement before use. Keep the original folder for each version unchanged.
 
 ## Engine
 

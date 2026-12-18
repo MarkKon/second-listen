@@ -5,6 +5,25 @@ import Foundation
 struct ReviewTarget {
     var range: NSRange
     var replacement: String?
+    var personal = false
+
+    static func dictionary(_ rules: String, in text: String) -> [Self] {
+        let source = text as NSString
+        var result = [Self]()
+        for line in rules.split(whereSeparator: \.isNewline) {
+            let pair = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard pair.count == 2, !pair[0].isEmpty, !pair[1].isEmpty else { continue }
+            let pattern = #"(?<![\p{L}\p{N}_])"# + NSRegularExpression.escapedPattern(for: pair[0]) + #"(?![\p{L}\p{N}_])"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+                if source.substring(with: match.range) != pair[1] &&
+                    !result.contains(where: { NSIntersectionRange($0.range, match.range).length > 0 }) {
+                    result.append(Self(range: match.range, replacement: pair[1], personal: true))
+                }
+            }
+        }
+        return result
+    }
 
     static func targets(words: [String], highlights: Set<Int>, disputed: Set<Int>, check: String?) -> [Self] {
         var offset = 0

@@ -19,10 +19,23 @@ final class TranscriptView: NSTextView {
 
     override func mouseDown(with e: NSEvent) {
         overlay?.interaction()
+        if e.modifierFlags.contains(.option) {
+            let point = convert(e.locationInWindow, from: nil)
+            if let layout = layoutManager, let container = textContainer {
+                let origin = textContainerOrigin
+                let location = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+                overlay?.replayWord(at: layout.characterIndex(for: location, in: container,
+                                                             fractionOfDistanceBetweenInsertionPoints: nil))
+            }
+            return
+        }
         overlay?.mouseTracking = true
         super.mouseDown(with: e)            // runs the selection loop until mouse up
         overlay?.mouseTracking = false
     }
+
+    @objc func undo(_ sender: Any?) { overlay?.restore(redo: false) }
+    @objc func redo(_ sender: Any?) { overlay?.restore(redo: true) }
 
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
 }
@@ -61,7 +74,8 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     var onSegmentEdited: ((Int, String) -> Void)?
     var onTypedEdited: ((Int, String) -> Void)?             // (after_segment, text)
     var onMerge: (([Int], String) -> Void)?
-    var onReplay: ((Int) -> Void)?
+    var onReplay: ((Int, Int?) -> Void)?
+    var vocabulary = ""
     var onKey: ((NSEvent) -> Bool)?
     var onInteraction: (() -> Void)?
     var onButton: ((String) -> Void)?
@@ -327,15 +341,17 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if let hotkey { hotkeyDisplay = hotkey }
         buttons.isHidden = mode != .finished
         switch mode {
-        case .recording: hintLabel.stringValue = "\(hotkeyDisplay) stop   ·   click to edit   ·   ⇥ review   ·   ⌥R replay"
-        case .finishing: hintLabel.stringValue = "finishing the last phrase…"
+        case .recording: hintLabel.stringValue = "\(hotkeyDisplay) stop   ·   Esc cancel   ·   click to edit   ·   ⇥ review   ·   ⌥R replay"
+        case .finishing: hintLabel.stringValue = "finishing the last phrase…   ·   Esc cancel"
         case .finished: hintLabel.stringValue = "\(reviewShortcut) review   ·   ⌥R replay   ·   ⌘⌫ discard in editor"
 
         case .waiting: hintLabel.stringValue = "Waiting for microphone permission…"
         case .hidden, .message: hintLabel.stringValue = ""
         }
         if mode == .recording || mode == .finished {
-            if panel.isKeyWindow, let alt = currentTarget()?.replacement {
+            if panel.isKeyWindow, let item = currentTarget(), item.personal, let alt = item.replacement {
+                hintLabel.stringValue = "Dictionary · ⌥↩ use “" + alt + "” · ⇥ skip"
+            } else if panel.isKeyWindow, let alt = currentTarget()?.replacement {
                 hintLabel.stringValue = "⌥↩ use “" + alt + "”   ·   ⇥ next   ·   ⌥R replay"
             } else if panel.isKeyWindow {
                 hintLabel.stringValue = "⇧⇥ / ⇥ review   ·   ⌥R replay" + (mode == .finished ? "   ·   ⌘⌫ discard" : "")
@@ -396,6 +412,15 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         for (i, w) in ws.enumerated() {
             if i > 0 { out.append(NSAttributedString(string: " ", attributes: wordAttrs(s, nil, false, false, nil))) }
             out.append(NSAttributedString(string: w, attributes: wordAttrs(s, unc?[i], top.contains(i), disagree.contains(i), s.check)))
+        }
+        if s.final && !s.edited && !vocabulary.isEmpty {
+            let matches = ReviewTarget.dictionary(vocabulary, in: out.string)
+            for match in matches {
+                targets[s.id]?.removeAll { NSIntersectionRange($0.range, match.range).length > 0 }
+                targets[s.id]?.append(match)
+                out.addAttributes(wordAttrsForReview(match), range: match.range)
+            }
+            targets[s.id]?.sort { $0.range.location < $1.range.location }
         }
         return out
     }
@@ -518,6 +543,8 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     }
 
     private func clearDocument() {
+        past.removeAll()
+        future.removeAll()
         sendTimers.values.forEach { $0.invalidate() }
         sendTimers.removeAll()
         applying = true
@@ -630,6 +657,7 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                     // a space at the very end starts new typed text instead of growing the last phrase
                     return startTyped(after: id, text: String(repl.dropFirst()))
                 }
+                remember(.seg(id))
                 runs[i].range.length += delta
                 shiftRuns(after: i, by: delta)
                 let local = NSRange(location: r.location - runs[i].range.location, length: r.length)
@@ -639,6 +667,7 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                 scheduleSend(.seg(id))
                 return true
             case .typed:
+                remember(runs[i].kind)
                 runs[i].range.length += delta
                 shiftRuns(after: i, by: delta)
                 scheduleSend(runs[i].kind)
@@ -650,6 +679,8 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         // deleting the space before empty typed text at the end removes both
         if repl.isEmpty, let last = runs.last, case .typed = last.kind, last.range.length == 0,
            runs.count >= 2, runs[runs.count - 2].kind == .sep, r == runs[runs.count - 2].range {
+            remember(last.kind)
+            send(last.kind)
             storageReplace(r, with: NSAttributedString())
             runs.removeLast(2)
             return false
@@ -663,6 +694,76 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         return false
     }
 
+    // Keep edits relative to one stable run. Live insertions can move its absolute range.
+    private struct Snapshot {
+        let kind: RunKind
+        let text: String?
+        var items: [ReviewTarget] = []
+    }
+    private var past = [Snapshot]()
+    private var future = [Snapshot]()
+
+    private func snapshot(_ kind: RunKind) -> Snapshot {
+        let text = runs.first { $0.kind == kind }.map { storage.attributedSubstring(from: $0.range).string }
+        var state = Snapshot(kind: kind, text: text)
+        if case .seg(let id) = kind { state.items = targets[id] ?? [] }
+        return state
+    }
+
+    private func remember(_ kind: RunKind) {
+        future.removeAll()
+        past.append(snapshot(kind))
+        if past.count > 300 { past.removeFirst() }
+    }
+
+    func restore(redo: Bool) {
+        guard let change = redo ? future.popLast() : past.popLast() else { NSSound.beep(); return }
+        let kind = change.kind
+        let inverse = snapshot(kind)
+        if redo { past.append(inverse) } else { future.append(inverse) }
+        let index = runs.firstIndex { $0.kind == kind }
+        if let text = change.text {
+            let attr: NSMutableAttributedString
+            if case .seg(let id) = kind {
+                owned.insert(id)
+                targets[id] = change.items
+                attr = NSMutableAttributedString(string: text, attributes: ownedAttrs)
+                for target in change.items { attr.addAttributes(wordAttrsForReview(target), range: target.range) }
+            } else { attr = NSMutableAttributedString(string: text, attributes: typedAttrs) }
+            let i: Int
+            if let index {
+                i = index
+                let range = runs[i].range
+                storageReplace(range, with: attr)
+                runs[i].range.length = attr.length
+                shiftRuns(after: i, by: attr.length - range.length)
+            } else {
+                i = insertItem(kind, attr, before: runs.firstIndex { $0.kind != .sep && less(kind, $0.kind) })
+            }
+            textView.setSelectedRange(NSRange(location: NSMaxRange(runs[i].range), length: 0))
+            scheduleSend(kind)
+        } else if let index, case .typed(let after) = kind {
+            sendTimers.removeValue(forKey: kind)?.invalidate()
+            deleteItem(at: index)
+            onTypedEdited?(after, "")
+        }
+        placeholderLabel.isHidden = !runs.isEmpty
+        updateFooter()
+        relayout()
+        onDocumentChanged?()
+    }
+
+    func replayWord(at offset: Int) {
+        guard let run = runs.first(where: { NSLocationInRange(offset, $0.range) }),
+              case .seg(let id) = run.kind, isSettled(id) else { return }
+        let text = storage.attributedSubstring(from: run.range).string
+        let local = offset - run.range.location
+        let words = text.split(whereSeparator: \.isWhitespace)
+        if let index = words.firstIndex(where: { NSLocationInRange(local, NSRange($0.startIndex..<$0.endIndex, in: text)) }) {
+            onReplay?(id, index)
+        }
+    }
+
     private func reject() {
         rejectedEdits += 1
         NSSound.beep()
@@ -672,6 +773,7 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func startTyped(after: Int, text: String) -> Bool {
         let kind = RunKind.typed(after)
         if runs.contains(where: { $0.kind == kind }) { reject(); return false }
+        remember(kind)
         let attr = NSAttributedString(string: text, attributes: typedAttrs)
         let i = insertItem(kind, attr, before: nil)
         textView.setSelectedRange(NSRange(location: NSMaxRange(runs[i].range), length: 0))
@@ -709,6 +811,13 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let text = old.replacingCharacters(in: local, with: replacement)
         let ids = runs[lo...hi].compactMap { run -> Int? in if case .seg(let id) = run.kind { return id }; return nil }
         guard let first = ids.first else { return }
+        // The server permanently combines audio spans. Undo restores their wording together.
+        past.removeAll { change in
+            if case .seg(let id) = change.kind { return ids.contains(id) }
+            return false
+        }
+        future.removeAll()
+        past.append(Snapshot(kind: .seg(first), text: old as String))
         let attr = NSAttributedString(string: text, attributes: ownedAttrs)
         storageReplace(span, with: attr)
         runs.replaceSubrange(lo...hi, with: [Run(kind: .seg(first), range: NSRange(location: span.location, length: attr.length))])
@@ -850,6 +959,10 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     // MARK: review
 
     private func wordAttrsForReview(_ target: ReviewTarget) -> [NSAttributedString.Key: Any] {
+        if target.personal, let alt = target.replacement {
+            return [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: NSColor.systemTeal,
+                    .toolTip: "Your dictionary suggests “" + alt + "” · ⌥↩ to accept"]
+        }
         if let alt = target.replacement {
             return [.underlineStyle: NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue,
                     .underlineColor: NSColor.systemPurple, .toolTip: "⌥↩ use “" + alt + "”"]
@@ -907,6 +1020,10 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         interaction()
         guard !textView.hasMarkedText() else { return false }
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        if e.keyCode == 6 && (mods == .command || mods == [.command, .shift]) {
+            restore(redo: mods.contains(.shift))
+            return true
+        }
         if e.keyCode == 48 && (mods.isEmpty || mods == .shift) {
             review(backward: mods == .shift)
             return true
@@ -916,7 +1033,7 @@ final class OverlayController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             return true
         }
         if mods == .option && e.keyCode == 15 {      // ⌥R
-            if let s = segmentAtCaret() { onReplay?(s) }
+            if let s = segmentAtCaret() { onReplay?(s, nil) }
             return true
         }
         return onKey?(e) ?? false

@@ -9,7 +9,19 @@ struct SettingsTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().path
         precondition(old.projectRoot == root && old.enginePython == root + "/.venv/bin/python")
+        precondition(!old.autoPaste && old.microphone.isEmpty && old.vocabulary.isEmpty)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sample = #"{"saved_at":"today","duration":5,"verified":true,"segments":[{"id":1,"text":"two cats","model_text":"two caps"}],"typed":[{"after_segment":1,"text":"note"}]}"#
+        try Data(sample.utf8).write(to: dir.appendingPathComponent("session.json"))
+        let take = try Take(folder: dir)
+        precondition(take.text == "two cats note" && take.words == 2 && take.errors == 1 && take.changed == 1)
         var new = old
+        new.autoPaste = true
+        new.microphone = "device"
+        new.vocabulary = "low rah = LoRA"
+        new.model.version = "candidate"
         new.engineURL = "http://localhost:9031/"
         new.sessionsFolder = "/tmp/Test Sessions"
         new.model.context = 7.5
@@ -33,6 +45,11 @@ struct SettingsTests {
         precondition(new.resolvedEngineCommand == new.engineCommand)
         var applied: Settings?
         let editor = SettingsEditor(settings: new) { applied = $0; return nil }
+        var toggled = new
+        toggled.autoPaste.toggle()
+        editor.sync(toggled)
+        precondition(editor.draft.autoPaste == toggled.autoPaste && !editor.changed)
+        editor.sync(new)
         editor.command = "'unfinished"
         editor.apply()
         precondition(editor.error != nil && applied == nil)

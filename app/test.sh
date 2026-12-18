@@ -15,4 +15,5 @@ run_test() {
 
 run_test ClipboardTranscript "$src/ClipboardTranscript.swift"
 run_test Review "$src/Review.swift"
-run_test Settings "$src"/{Settings,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift
+run_test Settings "$src"/{Settings,History,Inputs,EngineConfiguration,SettingsWindow,EngineManager,EngineClient,HotKey}.swift
+run_test Overlay "$src"/{Overlay,Review,ClipboardTranscript,EngineClient,EngineConfiguration}.swift

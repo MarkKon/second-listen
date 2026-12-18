@@ -72,7 +72,7 @@ final class EngineManager: ObservableObject {
     private func applyWhenReady() {
         guard pending, !applying, status.isReady else { return }
         let desired = settings.model
-        if recording && live?.nanoBits != desired.nanoBits { return }
+        if recording && (live?.nanoBits != desired.nanoBits || live?.version != desired.version) { return }
         applying = true
         version += 1
         Task { @MainActor in

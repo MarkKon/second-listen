@@ -1,4 +1,5 @@
 """Integration test against a private engine. Never connect to the user's running app."""
+import io
 import json
 import os
 from pathlib import Path
@@ -46,8 +47,9 @@ class ConfigurationTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        env = dict(os.environ, SECOND_LISTEN_DATA=folder.name)
         self.process = subprocess.Popen([sys.executable, Path(__file__).with_name('server.py'),
-                                         '--no-check', '--port', str(port), '--sessions-folder', folder.name])
+                                         '--no-check', '--port', str(port), '--sessions-folder', folder.name], env=env)
         self.addCleanup(self.process.wait)
         self.addCleanup(self.process.terminate)
         self.wait('health', lambda h: h['ready'])
@@ -55,7 +57,24 @@ class ConfigurationTest(unittest.TestCase):
     def test_hot_swap(self):
         base = self.api('config')
         self.assertFalse(base['check'])
-        for bad in [{'nano_bits': 2}, {'check': 1}, {'cache_limit_mb': -1}, {'port': 1},
+        cancelled = self.api('start', {})['id']
+        self.api('audio/' + cancelled, bytes(3200))
+        self.assertEqual(self.api('cancel/' + cancelled, {}), {'cancelled': True})
+        with self.assertRaises(HTTPError) as err:
+            self.api('state/' + cancelled)
+        self.assertEqual(err.exception.code, 404)
+        self.assertFalse((self.folder / cancelled).exists())
+        self.assertEqual(self.api('stats')['recording'], 0)
+        self.assertEqual(base['version'], 'base')
+        from huggingface_hub import snapshot_download
+        weights = Path(snapshot_download('CohereLabs/cohere-transcribe-2.0-nano', local_files_only=True))
+        candidate = self.folder / 'models/candidate'
+        candidate.mkdir(parents=True)
+        for file in weights.iterdir():
+            (candidate / file.name).symlink_to(file)
+        self.assertEqual(self.api('config', {'version': 'candidate'})['version'], 'candidate')
+        self.assertEqual(self.api('config', {'version': 'base'}), base)
+        for bad in [{'version': '../outside'}, {'version': 'missing'}, {'nano_bits': 2}, {'check': 1}, {'cache_limit_mb': -1}, {'port': 1},
                     {'redecode_ms': 0}, {'context_s': 35}, {'revise': 'false'}]:
             with self.assertRaises(HTTPError) as err:
                 self.api('config', bad)
@@ -80,6 +99,12 @@ class ConfigurationTest(unittest.TestCase):
         self.assertTrue(final['segments'])
         self.assertTrue(all(g['check']['bits'] == 4 for g in final['segments']))
         self.assertFalse(self.api('health')['check_ready'])
+        phrase = final['segments'][0]
+        with urlopen(self.base + f"/api/segment/{sid}/{phrase['id']}/0") as response:
+            clip, rate = sf.read(io.BytesIO(response.read()))
+        self.assertEqual(rate, 16000)
+        self.assertGreater(len(clip), 0)
+        self.assertLessEqual(len(clip), len(audio))
         for bits in (6, 8, 16, 4):
             self.api('config', {'nano_bits': bits, 'check': True, 'check_bits': bits})
             h = self.api('health')

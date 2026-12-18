@@ -48,6 +48,13 @@ The response is the full configuration. The app persists it for automatic engine
 {"nano_bits":8,"check":true,"check_bits":4,"context_s":20,"revise":true,"join":true,"redecode_ms":150,"cache_limit_mb":128}
 ```
 
+An optional `version` selects a complete local Nano checkpoint under
+`$SECOND_LISTEN_DATA/models/<version>` (default root `~/data/second-listen`).
+Use `base` for the original weights. The CLI accepts `--version NAME`.
+Switching follows the same idle requirement as changing Nano precision.
+A failed live switch preserves the active weights. A failed startup selection
+falls back to the original. Saved sessions record the selected version at start.
+
 Allowed precisions are 4, 6, 8 and 16 (BF16). Context ranges from 0 to 34 seconds and
 the cache limit from 0 to 4096 MiB. Invalid requests return HTTP 400. A Nano precision
 change during dictation returns 409. Retry after the session settles. New weights warm
@@ -127,12 +134,14 @@ segment) or 400 (bad request).
 | `POST /api/start` | state of a new session |
 | `POST /api/audio/<sid>` | body: raw int16 little-endian, 16 kHz mono (any length, typically 250 ms). Returns the state |
 | `GET /api/state/<sid>` | state |
+| `POST /api/cancel/<sid>` | Removes the session from memory without saving. Subsequent requests return 404. Existing files are untouched. |
 | `POST /api/stop/<sid>` | state. The rest of the audio is finalized |
 | `POST /api/edit/<sid>` | body `{segment, text}`, settled segments only (409 otherwise). Returns the state. Details below |
 | `POST /api/merge/<sid>` | body `{segments: [ids], text}`. The ids must be contiguous settled segments. Returns the state. Details below |
 | `POST /api/typed/<sid>` | body `{after_segment: id or null, text}`. Returns the state. Details below |
 | `POST /api/save/<sid>` | body `{verified}`. Returns `{saved: "<folder>"}` |
 | `GET /api/segment/<sid>/<segId>` | `audio/wav` of that segment |
+| `GET /api/segment/<sid>/<segId>/<word>` | WAV for a zero-based whitespace word with 120 ms margins. Returns the phrase if the word cannot be aligned. |
 | `GET /api/stats` | diagnostics: 2B check GPU and wall time, check lag, Nano's GPU wait, memory, `recording` (sessions receiving audio now) |
 
 State:
@@ -179,6 +188,7 @@ Fields only ever get added. Clients should ignore unknown keys.
   - Each segment has `{id, start, end, text, model_text, final, unc, edits: [{at, recording_second, before, after}], check, rev, status}`.
   - `status` is `gold` (the whole session was verified), `corrected` (the user edited this segment)
     or `unreviewed`.
+- `model_unc` preserves the original confidence scores on a first edit when available.
 - `typed`: `[{after_segment, text, at, label: false}]`. This is text the user typed without audio.
   **It is not a training label.**
 

@@ -5,6 +5,9 @@ func check<T: Equatable>(_ a: T, _ b: T) { precondition(a == b, "\(a) != \(b)") 
 @main
 struct ReviewTests {
     static func main() {
+        let matches = ReviewTarget.dictionary("low rah = LoRA\nlow = slow", in: "🧪 Low rah, glow low.")
+        check(matches.map(\.replacement), ["LoRA", "slow"])
+        check(matches.map(\.range.location), [3, 17])
         testMultiword()
         testInsertionAndDeletion()
         testNoSpeculativeReplacement()

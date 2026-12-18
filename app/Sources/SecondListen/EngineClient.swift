@@ -131,6 +131,7 @@ final class EngineClient {
             if code == 200 {
                 let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
                 runningConfig = (try? JSONDecoder().decode(Details.self, from: d))?.config
+                if runningConfig?.version == "base" { runningConfig?.version = nil }
                 checkReady = j?["check_ready"] as? Bool ?? false
                 loadError = j?["error"] as? String
                 canMerge = j?["merge"] as? Bool ?? false
@@ -153,7 +154,12 @@ final class EngineClient {
     private struct Details: Decodable { let config: EngineConfiguration? }
 
     func configure(_ desired: EngineConfiguration) async throws -> EngineConfiguration {
-        try await json("POST", "/api/config", body: JSONEncoder().encode(desired))
+        var request = desired
+        if runningConfig?.version != nil && request.version == nil { request.version = "base" }
+        var result: EngineConfiguration = try await json("POST", "/api/config", body: JSONEncoder().encode(request))
+        if result.version == "base" { result.version = nil }
+        runningConfig = result
+        return result
     }
 
     func start() async throws -> SessionState { try await json("POST", "/api/start", body: Data("{}".utf8)) }
@@ -165,6 +171,15 @@ final class EngineClient {
     func state(_ sid: String) async throws -> SessionState { try await json("GET", "/api/state/\(sid)") }
 
     func stop(_ sid: String) async throws -> SessionState { try await json("POST", "/api/stop/\(sid)", body: Data("{}".utf8)) }
+
+    func cancel(_ sid: String) async {
+        // Older engines only know stop. Never leave a cancelled session recording.
+        do {
+            let (_, code) = try await call("POST", "/api/cancel/\(sid)", body: Data("{}".utf8))
+            if code == 200 { return }
+        } catch { }
+        _ = try? await stop(sid)
+    }
 
     func edit(_ sid: String, segment: Int, text: String) async throws -> SessionState {
         try await json("POST", "/api/edit/\(sid)", body: jsonBody(["segment": segment, "text": text]))
@@ -186,8 +201,8 @@ final class EngineClient {
         return s.saved
     }
 
-    func segmentAudio(_ sid: String, _ seg: Int) async throws -> Data {
-        let (d, code) = try await call("GET", "/api/segment/\(sid)/\(seg)")
+    func segmentAudio(_ sid: String, _ seg: Int, word: Int? = nil) async throws -> Data {
+        let (d, code) = try await call("GET", "/api/segment/\(sid)/\(seg)" + (word.map { "/\($0)" } ?? ""))
         guard code == 200 else { throw EngineError.http(code, "no audio for this phrase") }
         return d
     }

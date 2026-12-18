@@ -2,10 +2,12 @@ import AppKit
 import SwiftUI
 
 enum SettingsPane: String, CaseIterable {
+    case history = "History"
     case models = "Models & Memory", speech = "Transcription", review = "Dictation & Review", advanced = "Advanced"
 
     var icon: String {
         switch self {
+        case .history: "clock.arrow.circlepath"
         case .models: "cpu"
         case .speech: "waveform"
         case .review: "text.badge.checkmark"
@@ -15,6 +17,7 @@ enum SettingsPane: String, CaseIterable {
 
     var tint: Color {
         switch self {
+        case .history: .blue
         case .models: .indigo
         case .speech: .teal
         case .review: .orange
@@ -51,6 +54,7 @@ final class SettingsEditor: ObservableObject {
     }
 
     func sync(_ new: Settings) {
+        if draft.autoPaste == saved.autoPaste { draft.autoPaste = new.autoPaste }
         // Menu presets should not discard unrelated edits in an open window.
         if draft.model.nanoBits == saved.model.nanoBits && draft.model.checkBits == saved.model.checkBits &&
             draft.model.check == saved.model.check {
@@ -187,6 +191,7 @@ struct SettingsView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             switch editor.pane {
+                            case .history: HistoryView(path: editor.saved.sessionsFolder).id(editor.saved.sessionsFolder)
                             case .models: models
                             case .speech: transcription
                             case .review: review
@@ -305,6 +310,15 @@ struct SettingsView: View {
                 }
             }
         }
+        group("Nano version") {
+            row("Local weights", "Apply while idle to switch or roll back.") {
+                Picker("", selection: $editor.draft.model.version) {
+                    Text("Original Nano").tag(nil as String?)
+                    ForEach(Inputs.versions, id: \.self) { Text($0).tag(Optional($0)) }
+                }.labelsHidden().frame(width: 180)
+            }
+            Button("Open versions folder…") { Inputs.openModels() }
+        }
         group("Precision") {
             row("Live transcription", "Nano writes as you speak.") {
                 precision($editor.draft.model.nanoBits)
@@ -392,6 +406,28 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var review: some View {
+        group("Input and output") {
+            row("Microphone", "Applies on the next recording.") {
+                Picker("", selection: $editor.draft.microphone) {
+                    Text("System default").tag("")
+                    ForEach(Inputs.devices, id: \.uid) { Text($0.name).tag($0.uid) }
+                }.labelsHidden().frame(width: 190)
+            }
+            row("Paste after stopping", "Only into the same active app. Requires Accessibility.") {
+                toggle("Auto-paste", $editor.draft.autoPaste)
+            }
+            if editor.draft.autoPaste {
+                Button("Open Accessibility settings…") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+                }
+            }
+        }
+        group("Personal dictionary") {
+            Text("One suggestion per line, e.g. low rah = LoRA. Review with Tab and accept with ⌥↩.")
+                .font(.callout).foregroundStyle(.secondary)
+            TextEditor(text: $editor.draft.vocabulary).font(.body.monospaced()).frame(height: 90)
+                .border(Color.secondary.opacity(0.25))
+        }
         group("Keyboard shortcuts") {
             shortcut("Start or stop dictation", \.hotkey)
             Divider()
@@ -440,10 +476,12 @@ struct SettingsView: View {
         group("Engine connection") {
             field("Engine URL", $editor.draft.engineURL)
             Divider()
-            field("Project folder", $editor.draft.projectRoot, folder: true)
-            Divider()
-            field("Python executable", $editor.draft.enginePython, folder: false)
-            Divider()
+            if Settings.runtime == nil {
+                field("Project folder", $editor.draft.projectRoot, folder: true)
+                Divider()
+                field("Python executable", $editor.draft.enginePython, folder: false)
+                Divider()
+            } else { Text("Using bundled Python and engine.") }
             field("Sessions folder", $editor.draft.sessionsFolder, folder: true)
             Divider()
             VStack(alignment: .leading, spacing: 6) {
